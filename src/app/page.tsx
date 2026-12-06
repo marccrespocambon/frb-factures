@@ -1,0 +1,448 @@
+"use client";
+
+import { useCallback, useRef, useState } from "react";
+import type ExcelJS from "exceljs";
+import type { Invoice } from "@/lib/schema";
+import { cost, eur, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/lib/calc";
+import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
+import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
+
+type Doc = { id: string; name: string; status: "loading" | "ok" | "error"; invoice?: Invoice; error?: string };
+
+type Line = {
+  id: string;
+  docId: string;
+  include: boolean;
+  cn: string;
+  desc: string;
+  qty: number;
+  pvl: number;
+  dto1: number;
+  dto2: number;
+  iva: number;
+  re: number;
+  transfer: boolean;
+  preuAbans: number | null;
+  preuAra: number | null;
+  lab: string;
+  match: Match;
+};
+
+let seq = 0;
+const uid = () => `${Date.now().toString(36)}-${seq++}`;
+
+function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string | null) {
+  const m = findMatch(cat, cn || null, desc);
+  return {
+    match: m,
+    cn: cn || m?.item.cn || "",
+    preuAbans: m?.item.preuAra ?? null,
+    preuAra: m?.item.preuAra ?? null,
+    lab: m?.item.lab ?? labDefault ?? "",
+  };
+}
+
+async function shrinkImage(file: File): Promise<Blob> {
+  if (!file.type.startsWith("image/") || file.size < 1_500_000) return file;
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return new Promise((res) => canvas.toBlob((b) => res(b ?? file), "image/jpeg", 0.85));
+}
+
+function toNum(v: string): number | null {
+  if (v.trim() === "") return null;
+  const n = Number(v.replace(",", "."));
+  return Number.isFinite(n) ? n : null;
+}
+
+const inputCls =
+  "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-teal-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
+
+function NumInput({ value, onChange, w = "w-20" }: { value: number | null; onChange: (n: number | null) => void; w?: string }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      inputMode="decimal"
+      className={`${w} ${inputCls} text-right tabular-nums`}
+      value={text ?? (value == null ? "" : String(Math.round(value * 10000) / 10000).replace(".", ","))}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        if (text != null) onChange(toNum(text));
+        setText(null);
+      }}
+    />
+  );
+}
+
+function Drop({ accept, multiple, onFiles, children }: { accept: string; multiple?: boolean; onFiles: (f: File[]) => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => ref.current?.click()}
+      onKeyDown={(e) => e.key === "Enter" && ref.current?.click()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        onFiles(Array.from(e.dataTransfer.files));
+      }}
+      className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${over ? "border-teal-600 bg-teal-50 dark:bg-teal-950" : "border-slate-300 hover:border-teal-500 dark:border-slate-600"}`}
+    >
+      <input
+        ref={ref}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        hidden
+        onChange={(e) => {
+          onFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      {children}
+    </div>
+  );
+}
+
+function MatchBadge({ m }: { m: Match }) {
+  const base = "whitespace-nowrap rounded px-1.5 py-0.5 text-xs";
+  if (!m) return <span className={`${base} bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200`}>Nuevo</span>;
+  if (m.by === "cn") return <span className={`${base} bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200`}>CN</span>;
+  return (
+    <span className={`${base} bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200`} title="Encontrado por parecido de descripción: revisa que sea el mismo producto">
+      ≈{Math.round(m.score * 100)}%
+    </span>
+  );
+}
+
+export default function Home() {
+  const [book, setBook] = useState<{ wb: ExcelJS.Workbook; ws: ExcelJS.Worksheet; name: string; last: number } | null>(null);
+  const [catalog, setCatalog] = useState<CatalogRow[]>([]);
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [bookError, setBookError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const loadExcel = useCallback(async (files: File[]) => {
+    const f = files[0];
+    if (!f) return;
+    setBookError(null);
+    try {
+      const { wb, ws } = await loadWorkbook(await f.arrayBuffer());
+      const cat = readCatalog(ws);
+      setBook({ wb, ws, name: f.name, last: lastDataRow(ws) });
+      setCatalog(cat);
+      setLines((prev) => prev.map((l) => ({ ...l, ...prefill(cat, l.cn, l.desc, l.lab || null) })));
+    } catch (e) {
+      setBookError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const addInvoices = useCallback(
+    async (files: File[]) => {
+      setDone(null);
+      await Promise.all(
+        files.map(async (file) => {
+          const id = uid();
+          setDocs((d) => [...d, { id, name: file.name, status: "loading" }]);
+          try {
+            const body = new FormData();
+            const blob = await shrinkImage(file);
+            body.append("file", new File([blob], file.name, { type: blob.type || file.type }));
+            const res = await fetch("/api/extract", { method: "POST", body });
+            const json = await res.json().catch(() => ({ error: `Error ${res.status}` }));
+            if (!res.ok) throw new Error(json.error ?? `Error ${res.status}`);
+            const inv: Invoice = json.invoice;
+            setDocs((d) => d.map((x) => (x.id === id ? { ...x, status: "ok", invoice: inv } : x)));
+            setLines((prev) => [
+              ...prev,
+              ...inv.lineas.map((l) => {
+                const cn = normCN(l.codigo_nacional) ?? "";
+                return {
+                  id: uid(),
+                  docId: id,
+                  include: true,
+                  desc: l.descripcion,
+                  qty: l.cantidad,
+                  ...normalizeLine(l),
+                  transfer: false,
+                  ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor),
+                } satisfies Line;
+              }),
+            ]);
+          } catch (e) {
+            setDocs((d) => d.map((x) => (x.id === id ? { ...x, status: "error", error: e instanceof Error ? e.message : String(e) } : x)));
+          }
+        }),
+      );
+    },
+    [catalog],
+  );
+
+  const update = (id: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  const removeDoc = (id: string) => {
+    setDocs((d) => d.filter((x) => x.id !== id));
+    setLines((ls) => ls.filter((l) => l.docId !== id));
+  };
+
+  const included = lines.filter((l) => l.include);
+  const missingPrice = included.filter((l) => !l.preuAra).length;
+
+  async function download() {
+    if (!book) return;
+    const today = new Date();
+    const date = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
+    const first = book.last + 1;
+    const last = appendRows(
+      book.ws,
+      included.map((l) => ({
+        cn: l.cn || null,
+        desc: l.desc,
+        pvl: l.pvl,
+        dto1: l.dto1,
+        dto2: l.dto2,
+        transfer: l.transfer,
+        iva: l.iva,
+        re: l.re,
+        preuAbans: l.preuAbans,
+        preuAra: l.preuAra,
+        date,
+        lab: l.lab || null,
+      })),
+    );
+    const blob = await toBlob(book.wb);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = book.name.replace(/(\s*\(\d{4}-\d{2}-\d{2}\))?\.xlsx$/i, "") + ` (${today.toISOString().slice(0, 10)}).xlsx`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setDone(`Descargado. Se han añadido ${included.length} filas (de la ${first} a la ${last}). Puedes seguir subiendo facturas: se añadirán detrás.`);
+    setCatalog(readCatalog(book.ws));
+    setBook({ ...book, last });
+    setLines([]);
+    setDocs([]);
+  }
+
+  return (
+    <main className="mx-auto max-w-[1500px] px-4 pb-32 pt-8">
+      <header className="mb-8">
+        <h1 className="text-2xl font-semibold tracking-tight">Facturas → Preus i marges</h1>
+        <p className="mt-1 text-slate-600 dark:text-slate-400">
+          Sube el Excel y las facturas o albaranes (PDF o foto). Revisa los datos, pon el precio y descarga el Excel con las filas nuevas.
+        </p>
+      </header>
+
+      <section className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 font-medium">1 · Excel de precios</h2>
+          {book ? (
+            <div className="flex items-center justify-between gap-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm dark:bg-emerald-950">
+              <div>
+                <div className="font-medium">{book.name}</div>
+                <div className="text-slate-600 dark:text-slate-400">
+                  {catalog.length.toLocaleString("es-ES")} productos · las filas nuevas irán a partir de la {book.last + 1}
+                </div>
+              </div>
+              <button className="text-teal-700 underline dark:text-teal-400" onClick={() => setBook(null)}>
+                Cambiar
+              </button>
+            </div>
+          ) : (
+            <Drop accept=".xlsx" onFiles={loadExcel}>
+              <div className="font-medium">Arrastra «Preus i marges.xlsx»</div>
+              <div className="text-sm text-slate-500">o haz clic para elegirlo</div>
+            </Drop>
+          )}
+          {bookError && <p className="mt-2 text-sm text-red-600">{bookError}</p>}
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 font-medium">2 · Facturas y albaranes</h2>
+          <Drop accept="application/pdf,image/*" multiple onFiles={addInvoices}>
+            <div className="font-medium">Arrastra PDFs o fotos</div>
+            <div className="text-sm text-slate-500">puedes subir varias a la vez</div>
+          </Drop>
+        </div>
+      </section>
+
+      {done && <div className="mt-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">✓ {done}</div>}
+
+      {docs.map((doc) => {
+        const ls = lines.filter((l) => l.docId === doc.id);
+        const inv = doc.invoice;
+        const sumNet = ls.reduce((s, l) => s + cost({ ...l, transfer: false }).net * l.qty, 0);
+        const diff = inv?.base_imponible_total != null ? sumNet - inv.base_imponible_total : null;
+        return (
+          <section key={doc.id} className="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+              <div className="font-medium">{inv ? `${inv.proveedor} · ${inv.tipo_documento} ${inv.numero ?? ""}` : doc.name}</div>
+              {inv?.fecha && <div className="text-sm text-slate-500">{inv.fecha}</div>}
+              {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">Leyendo {doc.name}…</div>}
+              {doc.status === "error" && <div className="text-sm text-red-600">{doc.error}</div>}
+              {diff != null && (
+                <div className={`text-sm ${Math.abs(diff) < 0.1 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
+                  {Math.abs(diff) < 0.1
+                    ? `✓ Las líneas cuadran con la base imponible (${eur(inv!.base_imponible_total)} €)`
+                    : `⚠ Las líneas suman ${eur(sumNet)} € y la base imponible es ${eur(inv!.base_imponible_total)} €: revisa`}
+                </div>
+              )}
+              <button className="ml-auto text-sm text-slate-500 hover:text-red-600" onClick={() => removeDoc(doc.id)}>
+                Quitar
+              </button>
+            </div>
+            {inv?.notas && <p className="px-5 pt-3 text-sm text-amber-700 dark:text-amber-400">Nota: {inv.notas}</p>}
+            {ls.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
+                    <tr className="[&>th]:px-2 [&>th]:py-2">
+                      <th></th>
+                      <th>CN</th>
+                      <th className="min-w-72">Descripción</th>
+                      <th className="text-right">Uds</th>
+                      <th className="text-right">PVL</th>
+                      <th className="text-right">Dto %</th>
+                      <th className="text-right">Dto 2</th>
+                      <th className="text-right">IVA</th>
+                      <th title="Recargo transfer 1,7%">Transf.</th>
+                      <th className="text-right">Coste</th>
+                      <th className="text-right">Preu abans</th>
+                      <th className="text-right">Preu ara</th>
+                      <th className="text-right">Marge</th>
+                      <th>Precio a margen</th>
+                      <th>Laboratori</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ls.map((l) => {
+                      const c = cost(l);
+                      const m = margin(l.preuAra, c.total);
+                      const prevPvl = l.match?.item.pvl;
+                      const pvlChanged = prevPvl != null && Math.abs(prevPvl - l.pvl) > 0.01;
+                      return (
+                        <tr key={l.id} className={`border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${l.include ? "" : "opacity-40"}`}>
+                          <td className="pt-3">
+                            <input type="checkbox" checked={l.include} onChange={(e) => update(l.id, { include: e.target.checked })} title="Incluir en el Excel" />
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-1.5">
+                              <input className={`w-20 ${inputCls} tabular-nums`} value={l.cn} onChange={(e) => update(l.id, { cn: e.target.value })} />
+                              <MatchBadge m={l.match} />
+                            </div>
+                          </td>
+                          <td>
+                            <input className={`w-full ${inputCls}`} value={l.desc} onChange={(e) => update(l.id, { desc: e.target.value })} />
+                            {l.match && (
+                              <div className="mt-1 text-xs text-slate-500">
+                                fila {l.match.item.row}: {l.match.item.desc}
+                                {pvlChanged && (
+                                  <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">
+                                    · PVL antes {eur(prevPvl)} → ahora {eur(l.pvl)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="pt-3 text-right tabular-nums">{l.qty}</td>
+                          <td className="text-right">
+                            <NumInput value={l.pvl} onChange={(v) => update(l.id, { pvl: v ?? 0 })} />
+                          </td>
+                          <td className="text-right">
+                            <NumInput w="w-14" value={l.dto1} onChange={(v) => update(l.id, { dto1: v ?? 0 })} />
+                          </td>
+                          <td className="text-right">
+                            <NumInput w="w-12" value={l.dto2} onChange={(v) => update(l.id, { dto2: v ?? 0 })} />
+                          </td>
+                          <td className="text-right">
+                            <select
+                              className={inputCls}
+                              value={l.iva}
+                              onChange={(e) => {
+                                const iva = Number(e.target.value);
+                                update(l.id, { iva, re: RE_BY_IVA[iva] ?? 0 });
+                              }}
+                            >
+                              {[21, 10, 4, 0].map((v) => (
+                                <option key={v} value={v}>
+                                  {v}%
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="pt-3 text-center">
+                            <input type="checkbox" checked={l.transfer} onChange={(e) => update(l.id, { transfer: e.target.checked })} />
+                          </td>
+                          <td className="pt-3 text-right font-medium tabular-nums">{eur(c.total)}</td>
+                          <td className="text-right">
+                            <NumInput value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
+                          </td>
+                          <td className="text-right">
+                            <NumInput value={l.preuAra} onChange={(v) => update(l.id, { preuAra: v })} />
+                          </td>
+                          <td
+                            className={`pt-3 text-right font-medium tabular-nums ${m == null ? "" : m < 20 ? "text-red-600" : m < 30 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}
+                          >
+                            {m == null ? "–" : `${m.toFixed(1)}%`}
+                          </td>
+                          <td>
+                            <div className="flex gap-1">
+                              {[30, 35, 40].map((pct) => {
+                                const p = priceForMargin(c.total, pct);
+                                return (
+                                  <button
+                                    key={pct}
+                                    title={`Poner precio para un ${pct}% de margen`}
+                                    onClick={() => update(l.id, { preuAra: Math.round(p * 20) / 20 })}
+                                    className="whitespace-nowrap rounded-md border border-slate-200 px-1.5 py-1 text-xs tabular-nums hover:border-teal-600 hover:text-teal-700 dark:border-slate-700"
+                                  >
+                                    <span className="text-slate-400">{pct}%</span> {eur(p)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td>
+                            <input className={`w-28 ${inputCls}`} value={l.lab} onChange={(e) => update(l.id, { lab: e.target.value })} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })}
+
+      {lines.length > 0 && (
+        <div className="fixed inset-x-0 bottom-0 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+          <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-4 px-4 py-3">
+            <div className="text-sm">
+              <b>{included.length}</b> filas para añadir
+              {missingPrice > 0 && <span className="ml-2 text-amber-700 dark:text-amber-400">· {missingPrice} sin «preu ara»</span>}
+            </div>
+            <button
+              disabled={!book || included.length === 0}
+              onClick={download}
+              className="ml-auto rounded-lg bg-teal-700 px-4 py-2 font-medium text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {book ? "Descargar Excel actualizado" : "Sube primero el Excel"}
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
