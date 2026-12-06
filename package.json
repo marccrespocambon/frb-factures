@@ -10,10 +10,10 @@
   },
   "dependencies": {
     "exceljs": "^4.4.0",
-    "next": "15.5.4",
+    "next": "^15.5.29",
     "pdfjs-dist": "^4.10.38",
-    "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "react": "^19.1.10",
+    "react-dom": "^19.1.10"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
@@ -22,7 +22,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "15.5.4",
+    "eslint-config-next": "^15.5.29",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
