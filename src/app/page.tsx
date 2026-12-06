@@ -219,7 +219,7 @@ export default function Home() {
                   desc: l.descripcion,
                   qty: l.cantidad,
                   ...normalizeLine(l),
-                  transfer: false,
+                  transfer: l.transfer ?? false,
                   ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor),
                 } satisfies Line;
               }),
@@ -387,7 +387,7 @@ export default function Home() {
           <h2 className="mb-3 font-medium">2 · Facturas y albaranes</h2>
           <Drop accept="application/pdf" multiple onFiles={addInvoices}>
             <div className="font-medium">Arrastra los PDFs</div>
-            <div className="text-sm text-slate-500">Logista (facturas y albaranes), Hidalfarma, Sisfarma · varios a la vez</div>
+            <div className="text-sm text-slate-500">Logista (facturas y albaranes), Cofares, Hidalfarma, Sisfarma · varios a la vez</div>
           </Drop>
           <button className="mt-3 text-sm text-teal-700 underline dark:text-teal-400" onClick={addManualDoc}>
             + Añadir una factura a mano (otro proveedor o en papel)
@@ -400,8 +400,10 @@ export default function Home() {
       {docs.map((doc) => {
         const ls = lines.filter((l) => l.docId === doc.id);
         const inv = doc.invoice;
-        const sumNet = ls.reduce((s, l) => s + cost({ ...l, transfer: false }).net * l.qty, 0);
+        const sumNet = ls.reduce((s, l) => s + cost(l).base * l.qty, 0);
         const diff = inv?.base_imponible_total != null ? sumNet - inv.base_imponible_total : null;
+        // El transfer de algunos proveedores (Cofares) se calcula sobre el PVL y no sobre el neto: se deja algo de margen.
+        const tol = 0.1 + (ls.some((l) => l.transfer) && inv?.base_imponible_total ? inv.base_imponible_total * 0.01 : 0);
         return (
           <section key={doc.id} className="mt-6 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
@@ -410,8 +412,8 @@ export default function Home() {
               {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">Leyendo {doc.name}…</div>}
               {doc.status === "error" && <div className="text-sm text-red-600">{doc.error}</div>}
               {diff != null && (
-                <div className={`text-sm ${Math.abs(diff) < 0.1 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
-                  {Math.abs(diff) < 0.1
+                <div className={`text-sm ${Math.abs(diff) < tol ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
+                  {Math.abs(diff) < tol
                     ? `✓ Las líneas cuadran con la base imponible (${eur(inv!.base_imponible_total)} €)`
                     : `⚠ Las líneas suman ${eur(sumNet)} € y la base imponible es ${eur(inv!.base_imponible_total)} €: revisa`}
                 </div>

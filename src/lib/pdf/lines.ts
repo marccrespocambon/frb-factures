@@ -38,10 +38,11 @@ export function num(s: string | undefined | null): number | null {
 
 export const isNum = (s: string) => num(s) != null;
 
-/** "12.11.2026" / "26/11/2026" -> "2026-11-26" */
+/** "12.11.2026" / "26/11/2026" / "31/10/26" -> "2026-11-26" */
 export function date(s: string | undefined | null): string | null {
-  const m = s?.match(/(\d{2})[./](\d{2})[./](\d{4})/);
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+  const m = s?.match(/(\d{2})[./](\d{2})[./](\d{4}|\d{2})\b/);
+  if (!m) return null;
+  return `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2]}-${m[1]}`;
 }
 
 /** Primer valor que aparece en las líneas de debajo de una cabecera, en la misma columna. */

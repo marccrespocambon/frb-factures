@@ -174,7 +174,93 @@ function sisfarma(lines: Line[]): Invoice {
   };
 }
 
+// ---------- Cofares · albarán ----------
+// "1606709 | 5 | 5 | AQUILEA MELATONINA ... | [PVP] | PVL | Bon/dto | [CC/dto] | Importe | IVA(letra) | ..."
+// Bon/dto puede ser un descuento ("-25,00%") o unidades regaladas ("1": pides 3, te sirven 4).
+// Con regalo, el descuento del laboratorio no sale por línea: se saca del total «BON./DTO. LAB».
+function cofares(lines: Line[]): Invoice {
+  const header = lines.find((l) => l.items.some((i) => i.s === "PVL/PVF"));
+  const col = (name: string) => header?.items.find((i) => i.s === name);
+  const cols = (["PVP", "PVL/PVF", "Bon/dto", "CC/dto", "Importe", "IVA"] as const).map((n) => ({ n, it: col(n) })).filter((c) => c.it);
+  if (!cols.length) return { tipo_documento: "albaran", proveedor: "Cofares", laboratorio: null, numero: null, fecha: null, lineas: [], base_imponible_total: null, total_factura: null, notas: null };
+  const colOf = (x2: number) => cols.reduce((a, b) => (Math.abs(b.it!.x2 - x2) < Math.abs(a.it!.x2 - x2) ? b : a)).n;
+
+  // Letra de IVA → %: se cruza «SUBTOTAL IVA S: 10,76 R: 82,23» con «IVA(4%) ... 10,76».
+  const ivaByLetter: Record<string, number> = { S: 4, R: 10, G: 21, N: 21 };
+  const sub = lines.find((l) => /SUBTOTAL IVA/.test(l.text));
+  for (const m of sub?.text.matchAll(/\b([A-Z]):\s*([\d.,]+)/g) ?? []) {
+    const ivaLine = lines.find((l) => /^IVA\((\d+)%\)/.test(l.items[0].s) && l.items.some((i) => i.s === m[2]));
+    if (ivaLine) ivaByLetter[m[1]] = Number(ivaLine.items[0].s.match(/^IVA\((\d+)%\)/)![1]);
+  }
+
+  type Raw = { line: InvoiceLine; pvl: number; paid: number; giftNoPct: boolean };
+  const raws: Raw[] = [];
+  for (const l of lines) {
+    const [cn, ped, serv, desc, ...rest] = l.items;
+    if (!cn || !/^\d{7}$/.test(cn.s) || cn.x > 40 || !/^\d+$/.test(ped?.s ?? "") || !/^\d+$/.test(serv?.s ?? "") || !desc) continue;
+    const v: Record<string, string> = {};
+    for (const it of rest) {
+      if (/^[A-Z]$/.test(it.s) && col("IVA") && Math.abs(it.x - col("IVA")!.x) < 15) v.IVA = it.s;
+      else if (isNum(it.s) && it.x < (col("IVA")?.x ?? 999)) v[colOf(it.x2)] = it.s;
+    }
+    const qty = Number(serv.s);
+    const pvl = num(v["PVL/PVF"]);
+    if (!qty || pvl == null) continue;
+    const bon = v["Bon/dto"];
+    const bonPct = bon?.includes("%") ? num(bon) : null;
+    const gift = bon && !bon.includes("%") ? Math.min(num(bon) ?? 0, qty) : 0;
+    const cc = num(v["CC/dto"]);
+    raws.push({
+      pvl,
+      paid: qty - gift,
+      giftNoPct: gift > 0,
+      line: {
+        ...blank(),
+        codigo_nacional: cn.s,
+        referencia_proveedor: cn.s,
+        descripcion: desc.s,
+        cantidad: qty,
+        precio_unitario: pvl,
+        // Regalo: 3+1 = un 25% de descuento sobre las 4 unidades (así se apunta en el Excel).
+        descuento_pct_1: gift ? Math.round((gift / qty) * 10000) / 100 : (bonPct ?? 0),
+        descuento_pct_2: 0,
+        importe_neto: num(v.Importe),
+        iva_pct: v.IVA ? (ivaByLetter[v.IVA] ?? null) : null,
+        unidades_regalo: gift || undefined,
+        transfer: cc != null && cc > 0,
+      },
+    });
+  }
+
+  // Descuento del laboratorio en las líneas con regalo: lo que queda del total «BON./DTO. LAB»
+  // después de quitar los descuentos que sí vienen por línea, repartido sobre lo que se paga.
+  const labTotal = num(lines.find((l) => l.items.some((i) => i.s === "BON./DTO. LAB"))?.items.find((i, k, a) => k > 0 && a[k - 1].s === "BON./DTO. LAB")?.s);
+  const giftRaws = raws.filter((r) => r.giftNoPct);
+  if (labTotal && giftRaws.length) {
+    const explicit = raws.filter((r) => !r.giftNoPct).reduce((s, r) => s + r.pvl * r.paid * (r.line.descuento_pct_1! / 100), 0);
+    const base = giftRaws.reduce((s, r) => s + r.pvl * r.paid, 0);
+    let pct = Math.max(0, ((labTotal - explicit) / base) * 100);
+    pct = Math.abs(pct - Math.round(pct)) < 0.1 ? Math.round(pct) : Math.round(pct * 100) / 100;
+    for (const r of giftRaws) r.line.descuento_pct_2 = pct;
+  }
+
+  const base = valueBelow(lines, /^BASE$/, { all: true, maxLines: 5 });
+  const total = valueBelow(lines, /^TOTAL$/, { all: true, maxLines: 5 });
+  return {
+    tipo_documento: "albaran",
+    proveedor: "Cofares",
+    laboratorio: null,
+    numero: after(lines, /^Nº Albarán$/, { below: true }),
+    fecha: date(after(lines, /^Fec\.Fact$/, { below: true })),
+    lineas: raws.map((r) => r.line),
+    base_imponible_total: base.length ? base[base.length - 1] : null,
+    total_factura: total.length ? total[total.length - 1] : null,
+    notas: giftRaws.length ? "Hay unidades de regalo: se apuntan como descuento (Dto %) y el descuento del laboratorio va en Dto 2. Revísalo." : null,
+  };
+}
+
 export const PARSERS: Parser[] = [
+  { name: "Cofares · albarán", detect: (t) => /cofares\.es|COFARES/i.test(t) && /Nº Albarán/.test(t), parse: cofares },
   { name: "Logista Pharma · albarán", detect: (t) => /LOGISTA PHARMA/i.test(t) && /ALBAR[ÁA]N DE ENTREGA/i.test(t), parse: logistaAlbaran },
   { name: "Logista Pharma · factura", detect: (t) => /LOGISTA PHARMA/i.test(t) && /FACTURA/.test(t), parse: logistaFactura },
   { name: "Hidalfarma", detect: (t) => /HIDALPHARMA|hidalfarma\.com/i.test(t), parse: hidalfarma },

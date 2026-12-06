@@ -21,6 +21,10 @@ export type InvoiceLine = {
   importe_neto: number | null;
   iva_pct: number | null;
   recargo_pct: number | null;
+  /** Unidades regaladas incluidas en `cantidad` (p. ej. 3+1 → cantidad 4, regalo 1). */
+  unidades_regalo?: number;
+  /** El documento cobra el recargo de transfer (1,7%). */
+  transfer?: boolean;
 };
 
 export type Invoice = {

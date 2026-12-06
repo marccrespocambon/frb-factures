@@ -49,7 +49,7 @@ export function cost(c: Calc) {
   const net = f - f * (c.dto2 / 100);
   const base = c.transfer ? net + (TRANSFER_PCT * net) / 100 : net;
   const total = base + base * (c.iva / 100) + base * (c.re / 100);
-  return { net, total };
+  return { net, base, total };
 }
 
 export function margin(price: number | null, costTotal: number) {

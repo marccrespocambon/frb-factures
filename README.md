@@ -11,6 +11,7 @@ Es gratuita y privada: todo se hace en el navegador. Ni las facturas ni el Excel
    - **Logista Pharma**: facturas y albaranes de entrega.
    - **Hidalfarma**: facturas.
    - **Sisfarma**: facturas.
+   - **Cofares**: albaranes (también transfer). Si hay unidades de regalo (3+1), se apuntan como Dto % (25%) y el descuento del laboratorio va en Dto 2.
    
    Para otro proveedor, o una factura en papel, se pulsa **Añadir una factura a mano** y se escriben las líneas. Al escribir el CN o la descripción se busca en el Excel y se rellenan el PVL, el descuento, el IVA y los precios de la última vez.
 3. La web muestra una tabla por factura con:
