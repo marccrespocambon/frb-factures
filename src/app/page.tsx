@@ -31,6 +31,8 @@ type Line = {
   transfer: boolean;
   preuAbans: number | null;
   preuAra: number | null;
+  /** Margen con el que se calcula el «preu ara» (sigue al coste si se cambia PVL o descuento). null = precio puesto a mano. */
+  target: number | null;
   lab: string;
   match: Match;
 };
@@ -45,9 +47,21 @@ function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string
     cn: cn || m?.item.cn || "",
     // El «preu abans» saldrá de la base de datos (Farmatic). Hasta tenerla, se deja vacío.
     preuAbans: null,
-    preuAra: m?.item.preuAra ?? null,
     lab: m?.item.lab ?? labDefault ?? "",
   };
+}
+
+/** Margen con el que sale el «preu ara» si no se cambia. */
+const DEFAULT_MARGIN = 35;
+
+/** Precio para ese margen, redondeado hacia arriba a 0,05 (así el margen nunca queda por debajo). */
+function priceAt(costTotal: number, m: number) {
+  if (!(costTotal > 0)) return null;
+  return Math.ceil(Math.round(priceForMargin(costTotal, m) * 10000) / 500) / 20;
+}
+
+function preuAraOf(l: Line) {
+  return l.target != null ? priceAt(cost(l).total, l.target) : l.preuAra;
 }
 
 function toNum(v: string): number | null {
@@ -220,6 +234,8 @@ export default function Home() {
                   qty: l.cantidad,
                   ...normalizeLine(l),
                   transfer: l.transfer ?? false,
+                  preuAra: null,
+                  target: DEFAULT_MARGIN,
                   ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor),
                 } satisfies Line;
               }),
@@ -238,7 +254,7 @@ export default function Home() {
   const addManualLine = (docId: string) =>
     setLines((ls) => [
       ...ls,
-      { id: uid(), docId, include: true, cn: "", desc: "", qty: 1, pvl: 0, dto1: 0, dto2: 0, iva: 21, re: 5.2, transfer: false, preuAbans: null, preuAra: null, lab: "", match: null },
+      { id: uid(), docId, include: true, cn: "", desc: "", qty: 1, pvl: 0, dto1: 0, dto2: 0, iva: 21, re: 5.2, transfer: false, preuAbans: null, preuAra: null, target: DEFAULT_MARGIN, lab: "", match: null },
     ]);
   const addManualDoc = () => {
     const id = uid();
@@ -253,7 +269,7 @@ export default function Home() {
         const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null);
         // En una línea a mano aún sin precio, se rellenan PVL y descuento con lo último del Excel.
         const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: p.match.item.re ?? l.re } : {};
-        return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, preuAra: l.preuAra ?? p.preuAra, lab: l.lab || p.lab };
+        return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab };
       }),
     );
   const removeDoc = (id: string) => {
@@ -262,7 +278,7 @@ export default function Home() {
   };
 
   const included = lines.filter((l) => l.include && l.desc.trim());
-  const missingPrice = included.filter((l) => !l.preuAra).length;
+  const missingPrice = included.filter((l) => !preuAraOf(l)).length;
 
   function newRows() {
     const today = new Date();
@@ -277,7 +293,7 @@ export default function Home() {
         iva: l.iva,
         re: l.re,
         preuAbans: l.preuAbans,
-        preuAra: l.preuAra,
+        preuAra: preuAraOf(l),
         date,
         lab: l.lab || null,
       }));
@@ -455,7 +471,8 @@ export default function Home() {
                   <tbody>
                     {ls.map((l) => {
                       const c = cost(l);
-                      const m = margin(l.preuAra, c.total);
+                      const pa = preuAraOf(l);
+                      const m = margin(pa, c.total);
                       const prevPvl = l.match?.item.pvl;
                       const pvlChanged = prevPvl != null && l.pvl > 0 && Math.abs(prevPvl - l.pvl) > 0.01;
                       return (
@@ -518,7 +535,7 @@ export default function Home() {
                             <NumInput w="w-36" placeholder="Falta base de datos" value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
                           </td>
                           <td className="text-right">
-                            <NumInput value={l.preuAra} onChange={(v) => update(l.id, { preuAra: v })} />
+                            <NumInput value={pa} onChange={(v) => update(l.id, { preuAra: v, target: null })} />
                           </td>
                           <td
                             className={`pt-3 text-right font-medium tabular-nums ${m == null ? "" : m < 20 ? "text-red-600" : m < 30 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}
@@ -528,13 +545,14 @@ export default function Home() {
                           <td>
                             <div className="flex gap-1">
                               {[30, 35, 40].map((pct) => {
-                                const p = priceForMargin(c.total, pct);
+                                const p = priceAt(c.total, pct);
+                                const on = l.target === pct;
                                 return (
                                   <button
                                     key={pct}
                                     title={`Poner precio para un ${pct}% de margen`}
-                                    onClick={() => update(l.id, { preuAra: Math.round(p * 20) / 20 })}
-                                    className="whitespace-nowrap rounded-md border border-slate-200 px-1.5 py-1 text-xs tabular-nums hover:border-teal-600 hover:text-teal-700 dark:border-slate-700"
+                                    onClick={() => update(l.id, { target: pct })}
+                                    className={`whitespace-nowrap rounded-md border px-1.5 py-1 text-xs tabular-nums hover:border-teal-600 hover:text-teal-700 ${on ? "border-teal-600 bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200" : "border-slate-200 dark:border-slate-700"}`}
                                   >
                                     <span className="text-slate-400">{pct}%</span> {eur(p)}
                                   </button>
