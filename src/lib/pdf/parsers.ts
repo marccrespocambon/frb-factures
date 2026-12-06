@@ -29,12 +29,15 @@ function logistaFactura(lines: Line[], text: string): Invoice {
     const nums = l.items.slice(1).filter((i) => isNum(i.s));
     if (nums.length < 6) continue;
     const [qty, bruto, dto, neto, iva, re] = nums.map((i) => num(i.s)!);
+    // Normalmente el descuento viene en euros ("43,61-"); si algún día viene con "%", es porcentaje.
+    const dtoIsPct = nums[2].s.includes("%");
     lineas.push({
       ...blank(),
       descripcion: l.items[0].s.slice(2).trim(),
       cantidad: qty,
       importe_bruto: bruto,
-      descuento_importe: dto,
+      descuento_importe: dtoIsPct ? null : dto,
+      descuento_pct_1: dtoIsPct ? dto : null,
       importe_neto: neto,
       iva_pct: iva,
       recargo_pct: re,
