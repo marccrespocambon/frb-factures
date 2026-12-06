@@ -459,6 +459,7 @@ export default function Home() {
                       <th className="text-right">Dto %</th>
                       <th className="text-right">Dto 2</th>
                       <th className="text-right">IVA</th>
+                      <th className="text-right" title="Recargo de equivalencia (%)">RE</th>
                       <th title="Recargo transfer 1,7%">Transf.</th>
                       <th className="text-right">Coste</th>
                       <th className="text-right">Preu abans</th>
@@ -526,6 +527,9 @@ export default function Home() {
                                 </option>
                               ))}
                             </select>
+                          </td>
+                          <td className="text-right">
+                            <NumInput w="w-14" value={l.re} onChange={(v) => update(l.id, { re: v ?? 0 })} />
                           </td>
                           <td className="pt-3 text-center">
                             <input type="checkbox" checked={l.transfer} onChange={(e) => update(l.id, { transfer: e.target.checked })} />
