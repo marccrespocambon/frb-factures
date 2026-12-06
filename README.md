@@ -12,6 +12,7 @@ Es gratuita y privada: todo se hace en el navegador. Ni las facturas ni el Excel
    - **Hidalfarma**: facturas.
    - **Sisfarma**: facturas.
    - **Cofares**: albaranes (también transfer). Si hay unidades de regalo (3+1), se apuntan como Dto % (25%) y el descuento del laboratorio va en Dto 2.
+   - **Cualquier otro proveedor**: se intenta leer con un lector genérico (busca la tabla de productos por sus cabeceras). Sale marcado como «Proveedor nuevo: leído de forma automática» y hay que revisarlo; la comprobación de la base imponible avisa si no cuadra. Si un proveedor falla a menudo, se le hace su lector propio.
    
    Para otro proveedor, o una factura en papel, se pulsa **Añadir una factura a mano** y se escriben las líneas. Al escribir el CN o la descripción se busca en el Excel y se rellenan el PVL, el descuento, el IVA y los precios de la última vez.
 3. La web muestra una tabla por factura con:

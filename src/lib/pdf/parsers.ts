@@ -1,5 +1,6 @@
 import type { Invoice, InvoiceLine } from "../schema";
 import { after, date, isNum, num, valueBelow, type Line } from "./lines";
+import { genericInvoice } from "./generic";
 
 // Un lector por formato de documento. Para añadir un proveedor nuevo:
 // 1. añade una función que reciba las líneas y devuelva un Invoice,
@@ -275,7 +276,11 @@ export function parseInvoice(lines: Line[]): Invoice {
     throw new UnknownSupplierError("Este PDF no tiene texto (es un escaneo o una foto). Añade las líneas a mano.");
   }
   const p = PARSERS.find((x) => x.detect(text));
-  if (!p) throw new UnknownSupplierError("Proveedor no reconocido todavía. Añade las líneas a mano o pide que se añada su formato.");
+  if (!p) {
+    const g = genericInvoice(lines, text);
+    if (g) return g;
+    throw new UnknownSupplierError("No se ha encontrado la tabla de productos en este PDF. Añade las líneas a mano o pide que se añada su formato.");
+  }
   const inv = p.parse(lines, text);
   if (!inv.lineas.length) inv.notas = `Se ha reconocido ${p.name} pero no se ha encontrado ninguna línea de producto: revisa el documento.`;
   return inv;
