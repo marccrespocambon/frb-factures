@@ -31,7 +31,26 @@ npm run dev
 
 1. Sube el repo a GitHub.
 2. En Vercel: **Add New → Project** e importa el repo (detecta Next.js solo).
-3. Deploy. No hace falta ninguna variable de entorno. La web es estática y cabe de sobra en el plan gratuito (Hobby).
+3. Deploy. La web es estática y cabe de sobra en el plan gratuito (Hobby).
+
+### Guardar directamente en Google Drive (opcional)
+
+Si «Preus i marges» es una hoja de cálculo de Google, la web puede abrirla y añadirle las filas sin descargar nada. Necesita un proyecto (gratuito) en Google Cloud con:
+
+- APIs activadas: **Google Sheets API**, **Google Drive API** y **Google Picker API**.
+- Pantalla de consentimiento OAuth (tipo «Externo»), con el permiso `drive.file`.
+- Un **ID de cliente OAuth** de tipo «Aplicación web», con orígenes autorizados `https://frb-factures-rg7w.vercel.app` y `http://localhost:3456`.
+- Una **clave de API**, restringida a esos sitios web y a la Google Picker API.
+
+Variables de entorno en Vercel (Settings → Environment Variables) y después un Redeploy:
+
+| Variable | Valor |
+| --- | --- |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | ID de cliente OAuth (`….apps.googleusercontent.com`) |
+| `NEXT_PUBLIC_GOOGLE_API_KEY` | Clave de API |
+| `NEXT_PUBLIC_GOOGLE_APP_ID` | Número del proyecto de Google Cloud |
+
+Sin estas variables, la web funciona como antes (subir el .xlsx y descargar la copia actualizada). Con el permiso `drive.file` la web solo puede tocar las hojas que se eligen en el selector de Drive.
 
 ## Añadir un proveedor nuevo
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type ExcelJS from "exceljs";
 import type { Invoice } from "@/lib/schema";
 import { cost, eur, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/lib/calc";
@@ -8,6 +8,11 @@ import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
 import { parseInvoice } from "@/lib/pdf/parsers";
+import { appendToSheet, driveEnabled, getToken, preloadGoogle, NoAccessError, pickSpreadsheet, readSheet, rememberedFile, rememberFile, type SheetFile } from "@/lib/gsheet";
+
+type Book =
+  | { kind: "xlsx"; wb: ExcelJS.Workbook; ws: ExcelJS.Worksheet; name: string; last: number }
+  | { kind: "gsheet"; id: string; name: string; last: number };
 
 type Doc = { id: string; name: string; status: "loading" | "ok" | "error"; invoice?: Invoice; error?: string };
 
@@ -120,7 +125,16 @@ function MatchBadge({ m }: { m: Match }) {
 }
 
 export default function Home() {
-  const [book, setBook] = useState<{ wb: ExcelJS.Workbook; ws: ExcelJS.Worksheet; name: string; last: number } | null>(null);
+  const [book, setBook] = useState<Book | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [remembered, setRemembered] = useState<SheetFile | null>(null);
+
+  useEffect(() => {
+    if (!driveEnabled) return;
+    setRemembered(rememberedFile());
+    // Se precarga el inicio de sesión de Google para que la ventana se abra al primer clic.
+    preloadGoogle();
+  }, []);
   const [catalog, setCatalog] = useState<CatalogRow[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [lines, setLines] = useState<Line[]>([]);
@@ -134,13 +148,53 @@ export default function Home() {
     try {
       const { wb, ws } = await loadWorkbook(await f.arrayBuffer());
       const cat = readCatalog(ws);
-      setBook({ wb, ws, name: f.name, last: lastDataRow(ws) });
-      setCatalog(cat);
-      setLines((prev) => prev.map((l) => ({ ...l, ...prefill(cat, l.cn, l.desc, l.lab || null) })));
+      setBook({ kind: "xlsx", wb, ws, name: f.name, last: lastDataRow(ws) });
+      applyCatalog(cat);
     } catch (e) {
       setBookError(e instanceof Error ? e.message : String(e));
     }
   }, []);
+
+  function applyCatalog(cat: CatalogRow[]) {
+    setCatalog(cat);
+    setLines((prev) => prev.map((l) => ({ ...l, ...prefill(cat, l.cn, l.desc, l.lab || null) })));
+  }
+
+  /** Abre la hoja de Google: la última usada, o la que se elija en el selector de Drive. */
+  async function openDrive(choose: boolean) {
+    setBookError(null);
+    setDone(null);
+    try {
+      const t = await getToken();
+      setBusy("Abriendo la hoja de Google…");
+      let file = choose ? null : rememberedFile();
+      let sheet = null;
+      if (file) {
+        try {
+          sheet = await readSheet(t, file);
+        } catch (e) {
+          if (!(e instanceof NoAccessError)) throw e;
+          file = null; // ya no hay permiso o se ha borrado: se vuelve a elegir
+        }
+      }
+      if (!sheet) {
+        setBusy(null);
+        file = await pickSpreadsheet(t);
+        if (!file) return;
+        setBusy("Abriendo la hoja de Google…");
+        sheet = await readSheet(t, file);
+      }
+      const f = { id: sheet.id, name: sheet.name };
+      rememberFile(f);
+      setRemembered(f);
+      setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
+      applyCatalog(sheet.catalog);
+    } catch (e) {
+      setBookError(e instanceof NoAccessError ? "Google no da permiso para abrir esa hoja con esta cuenta." : e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const addInvoices = useCallback(
     async (files: File[]) => {
@@ -210,14 +264,10 @@ export default function Home() {
   const included = lines.filter((l) => l.include && l.desc.trim());
   const missingPrice = included.filter((l) => !l.preuAra).length;
 
-  async function download() {
-    if (!book) return;
+  function newRows() {
     const today = new Date();
     const date = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
-    const first = book.last + 1;
-    const last = appendRows(
-      book.ws,
-      included.map((l) => ({
+    return included.map((l) => ({
         cn: l.cn || null,
         desc: l.desc,
         pvl: l.pvl,
@@ -230,19 +280,46 @@ export default function Home() {
         preuAra: l.preuAra,
         date,
         lab: l.lab || null,
-      })),
-    );
+      }));
+  }
+
+  function finish(msg: string) {
+    setDone(msg);
+    setLines([]);
+    setDocs([]);
+  }
+
+  async function save() {
+    if (!book) return;
+    if (book.kind === "gsheet") return saveDrive(book);
+    const today = new Date();
+    const first = book.last + 1;
+    const last = appendRows(book.ws, newRows());
     const blob = await toBlob(book.wb);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = book.name.replace(/(\s*\(\d{4}-\d{2}-\d{2}\))?\.xlsx$/i, "") + ` (${today.toISOString().slice(0, 10)}).xlsx`;
     a.click();
     URL.revokeObjectURL(a.href);
-    setDone(`Descargado. Se han añadido ${included.length} filas (de la ${first} a la ${last}). Puedes seguir subiendo facturas: se añadirán detrás.`);
     setCatalog(readCatalog(book.ws));
     setBook({ ...book, last });
-    setLines([]);
-    setDocs([]);
+    finish(`Descargado. Se han añadido ${included.length} filas (de la ${first} a la ${last}). Puedes seguir subiendo facturas: se añadirán detrás.`);
+  }
+
+  async function saveDrive(b: Extract<Book, { kind: "gsheet" }>) {
+    setBusy("Guardando en Google Drive…");
+    try {
+      const t = await getToken();
+      const { first, last } = await appendToSheet(t, b.id, newRows());
+      const sheet = await readSheet(t, b);
+      setCatalog(sheet.catalog);
+      setBook({ ...b, last: sheet.last });
+      finish(`Guardado en «${b.name}». Se han añadido ${last - first + 1} filas (de la ${first} a la ${last}). Si algo no está bien, en la hoja: Archivo → Historial de versiones.`);
+    } catch (e) {
+      setBookError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
   }
 
   return (
@@ -250,7 +327,7 @@ export default function Home() {
       <header className="mb-8">
         <h1 className="text-2xl font-semibold tracking-tight">Facturas → Preus i marges</h1>
         <p className="mt-1 text-slate-600 dark:text-slate-400">
-          Sube el Excel y los PDFs de las facturas o albaranes. Todo se lee en tu ordenador: no se envía nada a ningún sitio. Revisa los datos, pon el precio y descarga el Excel con las filas nuevas.
+          Abre la hoja de precios y sube los PDFs de las facturas o albaranes. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa los datos, pon el precio y guarda las filas nuevas en la hoja.
         </p>
       </header>
 
@@ -260,7 +337,16 @@ export default function Home() {
           {book ? (
             <div className="flex items-center justify-between gap-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm dark:bg-emerald-950">
               <div>
-                <div className="font-medium">{book.name}</div>
+                <div className="font-medium">
+                  {book.kind === "gsheet" ? (
+                    <a className="underline" href={`https://docs.google.com/spreadsheets/d/${book.id}/edit`} target="_blank" rel="noreferrer">
+                      {book.name}
+                    </a>
+                  ) : (
+                    book.name
+                  )}
+                  {book.kind === "gsheet" && <span className="ml-2 text-xs font-normal text-slate-500">Google Drive</span>}
+                </div>
                 <div className="text-slate-600 dark:text-slate-400">
                   {catalog.length.toLocaleString("es-ES")} productos · las filas nuevas irán a partir de la {book.last + 1}
                 </div>
@@ -270,10 +356,29 @@ export default function Home() {
               </button>
             </div>
           ) : (
-            <Drop accept=".xlsx" onFiles={loadExcel}>
-              <div className="font-medium">Arrastra «Preus i marges.xlsx»</div>
-              <div className="text-sm text-slate-500">o haz clic para elegirlo</div>
-            </Drop>
+            <>
+              {driveEnabled && (
+                <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <button
+                    disabled={!!busy}
+                    onClick={() => openDrive(false)}
+                    className="rounded-lg bg-teal-700 px-4 py-2 font-medium text-white hover:bg-teal-800 disabled:opacity-40"
+                  >
+                    {remembered ? `Abrir «${remembered.name}» de Google Drive` : "Abrir desde Google Drive"}
+                  </button>
+                  {remembered && (
+                    <button disabled={!!busy} className="text-sm text-teal-700 underline dark:text-teal-400" onClick={() => openDrive(true)}>
+                      Elegir otra hoja
+                    </button>
+                  )}
+                  {busy && <span className="animate-pulse text-sm text-slate-500">{busy}</span>}
+                </div>
+              )}
+              <Drop accept=".xlsx" onFiles={loadExcel}>
+                <div className="font-medium">{driveEnabled ? "O arrastra un «Preus i marges.xlsx»" : "Arrastra «Preus i marges.xlsx»"}</div>
+                <div className="text-sm text-slate-500">o haz clic para elegirlo{driveEnabled ? " (se descargará una copia actualizada)" : ""}</div>
+              </Drop>
+            </>
           )}
           {bookError && <p className="mt-2 text-sm text-red-600">{bookError}</p>}
         </div>
@@ -456,12 +561,13 @@ export default function Home() {
               <b>{included.length}</b> filas para añadir
               {missingPrice > 0 && <span className="ml-2 text-amber-700 dark:text-amber-400">· {missingPrice} sin «preu ara»</span>}
             </div>
+            {busy && book && <span className="animate-pulse text-sm text-slate-500">{busy}</span>}
             <button
-              disabled={!book || included.length === 0}
-              onClick={download}
+              disabled={!book || included.length === 0 || !!busy}
+              onClick={save}
               className="ml-auto rounded-lg bg-teal-700 px-4 py-2 font-medium text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {book ? "Descargar Excel actualizado" : "Sube primero el Excel"}
+              {!book ? "Abre primero el Excel de precios" : book.kind === "gsheet" ? "Guardar en Google Drive" : "Descargar Excel actualizado"}
             </button>
           </div>
         </div>
