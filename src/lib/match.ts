@@ -4,6 +4,8 @@ export type CatalogRow = {
   desc: string;
   pvl: number | null;
   dto1: number | null;
+  iva: number | null;
+  re: number | null;
   preuAbans: number | null;
   preuAra: number | null;
   lab: string | null;

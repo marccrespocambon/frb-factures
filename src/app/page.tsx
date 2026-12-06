@@ -6,6 +6,8 @@ import type { Invoice } from "@/lib/schema";
 import { cost, eur, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/lib/calc";
 import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
+import { readPdfLines } from "@/lib/pdf/read";
+import { parseInvoice } from "@/lib/pdf/parsers";
 
 type Doc = { id: string; name: string; status: "loading" | "ok" | "error"; invoice?: Invoice; error?: string };
 
@@ -40,17 +42,6 @@ function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string
     preuAra: m?.item.preuAra ?? null,
     lab: m?.item.lab ?? labDefault ?? "",
   };
-}
-
-async function shrinkImage(file: File): Promise<Blob> {
-  if (!file.type.startsWith("image/") || file.size < 1_500_000) return file;
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  return new Promise((res) => canvas.toBlob((b) => res(b ?? file), "image/jpeg", 0.85));
 }
 
 function toNum(v: string): number | null {
@@ -157,13 +148,9 @@ export default function Home() {
           const id = uid();
           setDocs((d) => [...d, { id, name: file.name, status: "loading" }]);
           try {
-            const body = new FormData();
-            const blob = await shrinkImage(file);
-            body.append("file", new File([blob], file.name, { type: blob.type || file.type }));
-            const res = await fetch("/api/extract", { method: "POST", body });
-            const json = await res.json().catch(() => ({ error: `Error ${res.status}` }));
-            if (!res.ok) throw new Error(json.error ?? `Error ${res.status}`);
-            const inv: Invoice = json.invoice;
+            const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+            if (!isPdf) throw new Error("Solo se pueden leer PDFs con texto. Añade las líneas a mano.");
+            const inv: Invoice = parseInvoice(await readPdfLines(file));
             setDocs((d) => d.map((x) => (x.id === id ? { ...x, status: "ok", invoice: inv } : x)));
             setLines((prev) => [
               ...prev,
@@ -191,12 +178,34 @@ export default function Home() {
   );
 
   const update = (id: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+
+  const addManualLine = (docId: string) =>
+    setLines((ls) => [
+      ...ls,
+      { id: uid(), docId, include: true, cn: "", desc: "", qty: 1, pvl: 0, dto1: 0, dto2: 0, iva: 21, re: 5.2, transfer: false, preuAbans: null, preuAra: null, lab: "", match: null },
+    ]);
+  const addManualDoc = () => {
+    const id = uid();
+    setDocs((d) => [...d, { id, name: "Factura a mano", status: "ok" }]);
+    addManualLine(id);
+  };
+  /** Al terminar de escribir CN o descripción en una línea, se vuelve a buscar en el Excel. */
+  const rematch = (id: string) =>
+    setLines((ls) =>
+      ls.map((l) => {
+        if (l.id !== id) return l;
+        const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null);
+        // En una línea a mano aún sin precio, se rellenan PVL y descuento con lo último del Excel.
+        const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: p.match.item.re ?? l.re } : {};
+        return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, preuAra: l.preuAra ?? p.preuAra, lab: l.lab || p.lab };
+      }),
+    );
   const removeDoc = (id: string) => {
     setDocs((d) => d.filter((x) => x.id !== id));
     setLines((ls) => ls.filter((l) => l.docId !== id));
   };
 
-  const included = lines.filter((l) => l.include);
+  const included = lines.filter((l) => l.include && l.desc.trim());
   const missingPrice = included.filter((l) => !l.preuAra).length;
 
   async function download() {
@@ -239,7 +248,7 @@ export default function Home() {
       <header className="mb-8">
         <h1 className="text-2xl font-semibold tracking-tight">Facturas → Preus i marges</h1>
         <p className="mt-1 text-slate-600 dark:text-slate-400">
-          Sube el Excel y las facturas o albaranes (PDF o foto). Revisa los datos, pon el precio y descarga el Excel con las filas nuevas.
+          Sube el Excel y los PDFs de las facturas o albaranes. Todo se lee en tu ordenador: no se envía nada a ningún sitio. Revisa los datos, pon el precio y descarga el Excel con las filas nuevas.
         </p>
       </header>
 
@@ -269,10 +278,13 @@ export default function Home() {
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <h2 className="mb-3 font-medium">2 · Facturas y albaranes</h2>
-          <Drop accept="application/pdf,image/*" multiple onFiles={addInvoices}>
-            <div className="font-medium">Arrastra PDFs o fotos</div>
-            <div className="text-sm text-slate-500">puedes subir varias a la vez</div>
+          <Drop accept="application/pdf" multiple onFiles={addInvoices}>
+            <div className="font-medium">Arrastra los PDFs</div>
+            <div className="text-sm text-slate-500">Logista (facturas y albaranes), Hidalfarma, Sisfarma · varios a la vez</div>
           </Drop>
+          <button className="mt-3 text-sm text-teal-700 underline dark:text-teal-400" onClick={addManualDoc}>
+            + Añadir una factura a mano (otro proveedor o en papel)
+          </button>
         </div>
       </section>
 
@@ -284,7 +296,7 @@ export default function Home() {
         const sumNet = ls.reduce((s, l) => s + cost({ ...l, transfer: false }).net * l.qty, 0);
         const diff = inv?.base_imponible_total != null ? sumNet - inv.base_imponible_total : null;
         return (
-          <section key={doc.id} className="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <section key={doc.id} className="mt-6 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
               <div className="font-medium">{inv ? `${inv.proveedor} · ${inv.tipo_documento} ${inv.numero ?? ""}` : doc.name}</div>
               {inv?.fecha && <div className="text-sm text-slate-500">{inv.fecha}</div>}
@@ -302,6 +314,13 @@ export default function Home() {
               </button>
             </div>
             {inv?.notas && <p className="px-5 pt-3 text-sm text-amber-700 dark:text-amber-400">Nota: {inv.notas}</p>}
+            {doc.status !== "loading" && (
+              <div className={`px-5 ${ls.length ? "order-last pb-3" : "py-3"}`}>
+                <button className="text-sm text-teal-700 underline dark:text-teal-400" onClick={() => addManualLine(doc.id)}>
+                  + Añadir línea
+                </button>
+              </div>
+            )}
             {ls.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -329,7 +348,7 @@ export default function Home() {
                       const c = cost(l);
                       const m = margin(l.preuAra, c.total);
                       const prevPvl = l.match?.item.pvl;
-                      const pvlChanged = prevPvl != null && Math.abs(prevPvl - l.pvl) > 0.01;
+                      const pvlChanged = prevPvl != null && l.pvl > 0 && Math.abs(prevPvl - l.pvl) > 0.01;
                       return (
                         <tr key={l.id} className={`border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${l.include ? "" : "opacity-40"}`}>
                           <td className="pt-3">
@@ -337,12 +356,12 @@ export default function Home() {
                           </td>
                           <td>
                             <div className="flex items-center gap-1.5">
-                              <input className={`w-20 ${inputCls} tabular-nums`} value={l.cn} onChange={(e) => update(l.id, { cn: e.target.value })} />
+                              <input className={`w-20 ${inputCls} tabular-nums`} value={l.cn} onChange={(e) => update(l.id, { cn: e.target.value })} onBlur={() => rematch(l.id)} />
                               <MatchBadge m={l.match} />
                             </div>
                           </td>
                           <td>
-                            <input className={`w-full ${inputCls}`} value={l.desc} onChange={(e) => update(l.id, { desc: e.target.value })} />
+                            <input className={`w-full ${inputCls}`} value={l.desc} onChange={(e) => update(l.id, { desc: e.target.value })} onBlur={() => rematch(l.id)} placeholder="Descripción del producto" />
                             {l.match && (
                               <div className="mt-1 text-xs text-slate-500">
                                 fila {l.match.item.row}: {l.match.item.desc}
@@ -354,7 +373,9 @@ export default function Home() {
                               </div>
                             )}
                           </td>
-                          <td className="pt-3 text-right tabular-nums">{l.qty}</td>
+                          <td className="text-right">
+                            <NumInput w="w-12" value={l.qty} onChange={(v) => update(l.id, { qty: v ?? 1 })} />
+                          </td>
                           <td className="text-right">
                             <NumInput value={l.pvl} onChange={(v) => update(l.id, { pvl: v ?? 0 })} />
                           </td>

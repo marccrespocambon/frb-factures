@@ -2,41 +2,52 @@
 
 Web para pasar las facturas y albaranes de proveedores al Excel **Preus i marges.xlsx** sin teclear a mano.
 
+Es gratuita y privada: todo se hace en el navegador. Ni las facturas ni el Excel se envían a ningún servidor ni a ninguna IA.
+
 ## Cómo se usa
 
 1. Se arrastra el Excel actual (`Preus i marges.xlsx`).
-2. Se arrastran una o varias facturas o albaranes (PDF o foto del móvil).
-3. Claude lee cada documento y la web muestra una tabla por factura con:
-   - CN, descripción, unidades, PVL, descuentos, IVA (el RE se pone solo según el IVA).
+2. Se arrastran uno o varios PDFs de facturas o albaranes. Formatos que se leen solos:
+   - **Logista Pharma**: facturas y albaranes de entrega.
+   - **Hidalfarma**: facturas.
+   - **Sisfarma**: facturas.
+   
+   Para otro proveedor, o una factura en papel, se pulsa **Añadir una factura a mano** y se escriben las líneas. Al escribir el CN o la descripción se busca en el Excel y se rellenan el PVL, el descuento, el IVA y los precios de la última vez.
+3. La web muestra una tabla por factura con:
+   - CN, descripción, unidades, PVL, descuentos, IVA (el RE se pone solo según el IVA) y la casilla de transfer (1,7 %).
    - Si el producto ya está en el Excel: por **CN** (verde) o por **parecido de descripción** (≈, ámbar, hay que revisarlo). Se rellenan el CN, el *preu abans* (el último *preu ara* del Excel) y el laboratorio. Si el PVL ha cambiado respecto a la última vez, se avisa.
    - El coste con IVA y RE, el margen con el precio elegido y botones para poner el precio a un 30, 35 o 40 % de margen.
-   - Comprueba que las líneas cuadran con la base imponible de la factura.
-4. Se revisa y se corrige lo que haga falta, y se pulsa **Descargar Excel actualizado**. Las filas se añaden al final de la hoja `preus`, con las mismas fórmulas (F, G si es transfer, J, M, O–T), la fecha de revisión (U) y el laboratorio (V). El resto del libro no se toca.
-
-El Excel no sale del navegador: solo se envía a Claude la factura, para leerla. No hay base de datos.
+   - Comprueba que las líneas cuadran con la base imponible del documento.
+4. Se revisa y se corrige lo que haga falta, y se pulsa **Descargar Excel actualizado**. Las filas se añaden al final de la hoja `preus` con las mismas fórmulas (F, G si es transfer, J, M, O–T), la fecha de revisión (U) y el laboratorio (V). El resto del libro no se toca.
 
 ## Desarrollo
 
 ```bash
 npm install
-cp .env.example .env.local   # y pon tu ANTHROPIC_API_KEY
 npm run dev
 ```
-
-Para probar la pantalla sin gastar llamadas, `EXTRACT_MOCK_DIR=/ruta/a/jsons npm run dev` hace que `/api/extract` devuelva `<nombre del archivo>.json` de esa carpeta (solo en desarrollo).
 
 ## Despliegue en Vercel
 
 1. Sube el repo a GitHub.
-2. En Vercel: **Add New → Project**, importa el repo (detecta Next.js solo).
-3. En **Settings → Environment Variables** añade `ANTHROPIC_API_KEY`.
-4. Deploy.
+2. En Vercel: **Add New → Project** e importa el repo (detecta Next.js solo).
+3. Deploy. No hace falta ninguna variable de entorno. La web es estática y cabe de sobra en el plan gratuito (Hobby).
 
-Nota: la función de lectura puede tardar 20–60 s con facturas largas. `maxDuration` está en 120 s, así que en el plan Hobby de Vercel hace falta que *Fluid compute* esté activado (lo está por defecto en proyectos nuevos).
+## Añadir un proveedor nuevo
+
+Los lectores están en `src/lib/pdf/parsers.ts`. Cada uno recibe las líneas de texto del PDF (con la posición de cada trozo) y devuelve las líneas de producto. Para añadir uno:
+
+1. Escribe una función como `hidalfarma()` que reconozca las filas de producto de ese formato.
+2. Regístrala en `PARSERS` con un `detect` que reconozca el documento (nombre o web del proveedor).
+3. Comprueba que el aviso «Las líneas cuadran con la base imponible» sale en verde con varias facturas suyas.
+
+Solo funciona con PDFs que tengan texto (los que envía el proveedor). Un escaneo o una foto no tiene texto: esas se meten a mano.
 
 ## Estructura
 
-- `src/app/api/extract/route.ts`: llama a Claude (`claude-opus-5-5`) con el PDF o la imagen y devuelve las líneas como JSON validado (`src/lib/schema.ts`).
+- `src/lib/pdf/read.ts`: saca el texto del PDF en el navegador (pdf.js).
+- `src/lib/pdf/lines.ts`: agrupa el texto en líneas y lee números y fechas en formato español.
+- `src/lib/pdf/parsers.ts`: un lector por formato de proveedor.
 - `src/lib/calc.ts`: PVL unitario, % de descuento, coste y márgenes (las mismas fórmulas que el Excel).
 - `src/lib/match.ts`: busca cada producto en el Excel por CN o por descripción.
 - `src/lib/excel.ts`: lee el catálogo y añade las filas con ExcelJS.

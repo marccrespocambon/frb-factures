@@ -69,6 +69,8 @@ export function readCatalog(ws: ExcelJS.Worksheet): CatalogRow[] {
       desc,
       pvl: num(row.getCell(3).value),
       dto1: num(row.getCell(4).value),
+      iva: num(row.getCell(8).value),
+      re: num(row.getCell(9).value),
       preuAbans: num(row.getCell(11).value),
       preuAra: num(row.getCell(12).value),
       lab: str(row.getCell(22).value),
