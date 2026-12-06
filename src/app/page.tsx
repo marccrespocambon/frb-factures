@@ -38,7 +38,8 @@ function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string
   return {
     match: m,
     cn: cn || m?.item.cn || "",
-    preuAbans: m?.item.preuAra ?? null,
+    // El «preu abans» saldrá de la base de datos (Farmatic). Hasta tenerla, se deja vacío.
+    preuAbans: null,
     preuAra: m?.item.preuAra ?? null,
     lab: m?.item.lab ?? labDefault ?? "",
   };
@@ -53,12 +54,13 @@ function toNum(v: string): number | null {
 const inputCls =
   "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-teal-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
 
-function NumInput({ value, onChange, w = "w-20" }: { value: number | null; onChange: (n: number | null) => void; w?: string }) {
+function NumInput({ value, onChange, w = "w-20", placeholder }: { value: number | null; onChange: (n: number | null) => void; w?: string; placeholder?: string }) {
   const [text, setText] = useState<string | null>(null);
   return (
     <input
       inputMode="decimal"
-      className={`${w} ${inputCls} text-right tabular-nums`}
+      className={`${w} ${inputCls} text-right tabular-nums placeholder:text-xs placeholder:text-amber-600 dark:placeholder:text-amber-400`}
+      placeholder={placeholder}
       value={text ?? (value == null ? "" : String(Math.round(value * 10000) / 10000).replace(".", ","))}
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
@@ -406,7 +408,7 @@ export default function Home() {
                           </td>
                           <td className="pt-3 text-right font-medium tabular-nums">{eur(c.total)}</td>
                           <td className="text-right">
-                            <NumInput value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
+                            <NumInput w="w-36" placeholder="Falta base de datos" value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
                           </td>
                           <td className="text-right">
                             <NumInput value={l.preuAra} onChange={(v) => update(l.id, { preuAra: v })} />
