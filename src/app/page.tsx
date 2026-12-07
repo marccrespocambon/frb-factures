@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type ExcelJS from "exceljs";
 import type { Invoice } from "@/lib/schema";
-import { cost, eur, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/lib/calc";
+import { cost, eur, fixRe, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/lib/calc";
 import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
@@ -382,7 +382,7 @@ export default function Home() {
         if (l.id !== id) return l;
         const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null);
         // En una línea a mano aún sin precio, se rellenan PVL y descuento con lo último del Excel.
-        const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: p.match.item.re ?? l.re } : {};
+        const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: fixRe(p.match.item.re ?? null) ?? l.re } : {};
         return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab };
       }),
     );
@@ -411,7 +411,7 @@ export default function Home() {
         dto2: l.dto2,
         transfer: l.transfer,
         iva: l.iva,
-        re: l.re,
+        re: fixRe(l.re) ?? 0,
         preuAbans: l.preuAbans,
         preuAra: preuAraOf(l),
         date,

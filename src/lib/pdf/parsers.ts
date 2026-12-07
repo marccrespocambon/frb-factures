@@ -1,3 +1,4 @@
+import { fixRe } from "../calc";
 import type { Invoice, InvoiceLine } from "../schema";
 import { after, date, isNum, num, valueBelow, type Line } from "./lines";
 import { genericInvoice } from "./generic";
@@ -300,6 +301,12 @@ export const PARSERS: Parser[] = [
 export class UnknownSupplierError extends Error {}
 
 export function parseInvoice(lines: Line[]): Invoice {
+  const inv = readInvoice(lines);
+  for (const l of inv.lineas) l.recargo_pct = fixRe(l.recargo_pct);
+  return inv;
+}
+
+function readInvoice(lines: Line[]): Invoice {
   const text = lines.map((l) => l.text).join("\n");
   if (text.replace(/\s/g, "").length < 50) {
     throw new UnknownSupplierError("No se ha podido leer el texto de este PDF (el escaneo o la foto no se ve bien). Añade las líneas a mano.");

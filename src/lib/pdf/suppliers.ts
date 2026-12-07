@@ -879,16 +879,6 @@ const CFGS: TableCfg[] = [
     fecha: (lines) => lines.map((l) => l.text.match(/Emisión:\s*([\d-]{8,10})/)?.[1]).find(Boolean) ?? null,
     base: onLine(/^Total antes de impuestos/, 500, 600),
     total: onLine(/^TOTAL Factura:/, 500, 600),
-    // El recargo que de verdad cobran es el del pie («R.E. 5,00%»), aunque en las líneas ponga 5,20%.
-    post(inv, lines) {
-      const m = lines.map((l) => l.text.match(/^R\.E\.\s*([\d,]+)%/)?.[1]).find(Boolean);
-      const re = num(m ?? null);
-      if (re == null) return;
-      const lineRe = inv.lineas.find((l) => l.recargo_pct != null)?.recargo_pct;
-      for (const l of inv.lineas) l.recargo_pct = re;
-      if (lineRe != null && Math.abs(lineRe - re) > 0.01)
-        inv.notas = `En las líneas pone R.E. ${String(lineRe).replace(".", ",")} %, pero en el total cobran ${String(re).replace(".", ",")} %: se usa el del total.`;
-    },
   },
   {
     // Las muestras son abonos de descuento por volumen (sin unidades): no hay productos que añadir.
