@@ -403,10 +403,10 @@ export default function Home() {
           <h2 className="mb-3 font-medium">2 · Facturas y albaranes</h2>
           <Drop accept="application/pdf" multiple onFiles={addInvoices}>
             <div className="font-medium">Arrastra los PDFs</div>
-            <div className="text-sm text-slate-500">Logista (facturas y albaranes), Cofares, Hidalfarma, Sisfarma · varios a la vez</div>
+            <div className="text-sm text-slate-500">De cualquier proveedor (más de 60 con lector propio) · varios a la vez</div>
           </Drop>
           <button className="mt-3 text-sm text-teal-700 underline dark:text-teal-400" onClick={addManualDoc}>
-            + Añadir una factura a mano (otro proveedor o en papel)
+            + Añadir una factura a mano (en papel o escaneada)
           </button>
         </div>
       </section>
