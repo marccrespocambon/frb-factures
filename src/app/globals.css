@@ -40,3 +40,17 @@ body {
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
+
+/* Al imprimir tras guardar, solo sale la vista previa de las filas añadidas. */
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  body { background: #fff !important; }
+  body:has(#saved-preview) main > *:not(#saved-preview),
+  body:has(#saved-preview) nextjs-portal { display: none !important; }
+  body:has(#saved-preview) main { padding: 0 !important; max-width: none !important; }
+  #saved-preview { margin: 0 !important; overflow: visible !important; box-shadow: none !important; border-color: #ccc !important; }
+  #saved-preview .overflow-x-auto { overflow: visible !important; }
+  #saved-preview table { font-size: 9px; }
+  #saved-preview td, #saved-preview th { padding: 3px 4px !important; }
+  #saved-preview .min-w-64 { min-width: 0 !important; }
+}

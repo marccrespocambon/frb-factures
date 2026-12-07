@@ -8,6 +8,7 @@ import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
 import InstallButton from "@/components/InstallButton";
+import SavedPreview, { type Saved } from "@/components/SavedPreview";
 import { parseInvoice } from "@/lib/pdf/parsers";
 import { appendToSheet, driveEnabled, getToken, preloadGoogle, NoAccessError, pickSpreadsheet, readSheet, rememberedFile, rememberFile, type SheetFile } from "@/lib/gsheet";
 
@@ -186,7 +187,7 @@ export default function Home() {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [lines, setLines] = useState<Line[]>([]);
   const [bookError, setBookError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
+  const [done, setDone] = useState<Saved | null>(null);
   /** Facturas plegadas. */
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const toggleDoc = (id: string) =>
@@ -361,8 +362,8 @@ export default function Home() {
       }));
   }
 
-  function finish(msg: string) {
-    setDone(msg);
+  function finish(saved: Saved) {
+    setDone(saved);
     setLines([]);
     setDocs([]);
   }
@@ -372,7 +373,8 @@ export default function Home() {
     if (book.kind === "gsheet") return saveDrive(book);
     const today = new Date();
     const first = book.last + 1;
-    const last = appendRows(book.ws, newRows());
+    const rows = newRows();
+    const last = appendRows(book.ws, rows);
     const blob = await toBlob(book.wb);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -381,18 +383,25 @@ export default function Home() {
     URL.revokeObjectURL(a.href);
     setCatalog(readCatalog(book.ws));
     setBook({ ...book, last });
-    finish(`Descargado. Se han añadido ${included.length} filas (de la ${first} a la ${last}). Puedes seguir subiendo facturas: se añadirán detrás.`);
+    finish({ rows, first, where: book.name, msg: `Excel descargado (filas ${first} a ${last}). Puedes seguir subiendo facturas: se añadirán detrás.` });
   }
 
   async function saveDrive(b: Extract<Book, { kind: "gsheet" }>) {
     setBusy("Guardando en Google Drive…");
     try {
       const t = await getToken();
-      const { first, last } = await appendToSheet(t, b.id, newRows());
+      const rows = newRows();
+      const { first } = await appendToSheet(t, b.id, rows);
       const sheet = await readSheet(t, b);
       setCatalog(sheet.catalog);
       setBook({ ...b, last: sheet.last });
-      finish(`Guardado en «${b.name}». Se han añadido ${last - first + 1} filas (de la ${first} a la ${last}). Si algo no está bien, en la hoja: Archivo → Historial de versiones.`);
+      finish({
+        rows,
+        first,
+        where: b.name,
+        url: `https://docs.google.com/spreadsheets/d/${b.id}/edit`,
+        msg: "Guardado en Google Drive. Si algo no está bien, en la hoja: Archivo → Historial de versiones.",
+      });
     } catch (e) {
       setBookError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -493,7 +502,7 @@ export default function Home() {
         </div>
       </section>
 
-      {done && <div className="mt-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">✓ {done}</div>}
+      {done && <SavedPreview saved={done} onClose={() => setDone(null)} />}
 
       {docs.map((doc) => {
         const ls = lines.filter((l) => l.docId === doc.id);
