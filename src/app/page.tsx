@@ -188,6 +188,8 @@ export default function Home() {
   const [lines, setLines] = useState<Line[]>([]);
   const [bookError, setBookError] = useState<string | null>(null);
   const [done, setDone] = useState<Saved | null>(null);
+  const [showLink, setShowLink] = useState(false);
+  const [sheetLink, setSheetLink] = useState("");
   /** Zona que se desplaza (la página queda fija). */
   const workRef = useRef<HTMLDivElement>(null);
   // Alto de esa zona en una variable CSS: las tablas no pasan de ahí y sus títulos quedan siempre visibles.
@@ -242,6 +244,39 @@ export default function Home() {
   }
 
   /** Abre la hoja de Google: la última usada, o la que se elija en el selector de Drive. */
+  /** Abre la hoja a partir de su enlace (o su ID), sin la ventana de Google Drive. */
+  async function openByLink() {
+    const id = sheetLink.match(/\/spreadsheets\/d\/([\w-]{20,})/)?.[1] ?? sheetLink.trim().match(/^[\w-]{20,}$/)?.[0];
+    if (!id) {
+      setBookError("Ese enlace no es de una hoja de Google. Cópialo de la barra de direcciones con la hoja abierta (empieza por https://docs.google.com/spreadsheets/d/…).");
+      return;
+    }
+    setBookError(null);
+    setDone(null);
+    try {
+      const t = await getToken();
+      setBusy("Abriendo la hoja de Google…");
+      const sheet = await readSheet(t, { id, name: "" });
+      const f = { id: sheet.id, name: sheet.name };
+      rememberFile(f);
+      setRemembered(f);
+      setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
+      applyCatalog(sheet.catalog);
+      setShowLink(false);
+      setSheetLink("");
+    } catch (e) {
+      setBookError(
+        e instanceof NoAccessError
+          ? "Google no deja abrir esa hoja desde la app con esta cuenta. Entra con la misma cuenta de Google con la que se abrió la hoja la otra vez, o ábrela una vez desde «Abrir desde Google Drive» en un ordenador donde funcione."
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function openDrive(choose: boolean) {
     setBookError(null);
     setDone(null);
@@ -483,8 +518,37 @@ export default function Home() {
                       Elegir otra hoja
                     </button>
                   )}
+                  {!showLink && (
+                    <button disabled={!!busy} className="text-sm text-brand-700 underline dark:text-brand-400" onClick={() => setShowLink(true)}>
+                      ¿No se abre? Pega el enlace de la hoja
+                    </button>
+                  )}
                   {busy && <span className="animate-pulse text-sm text-slate-500">{busy}</span>}
                 </div>
+              )}
+              {driveEnabled && showLink && (
+                <form
+                  className="mb-3 flex flex-wrap items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    openByLink();
+                  }}
+                >
+                  <input
+                    autoFocus
+                    className={`min-w-0 flex-1 ${inputCls} px-3 py-2`}
+                    placeholder="https://docs.google.com/spreadsheets/d/…"
+                    value={sheetLink}
+                    onChange={(e) => setSheetLink(e.target.value)}
+                  />
+                  <button disabled={!!busy || !sheetLink.trim()} className="rounded-lg bg-brand-600 px-4 py-2 font-medium text-white shadow-sm hover:bg-brand-700 disabled:opacity-40">
+                    Abrir
+                  </button>
+                  <button type="button" className="text-sm text-slate-500 hover:text-slate-800" onClick={() => setShowLink(false)}>
+                    Cancelar
+                  </button>
+                  <p className="w-full text-xs text-slate-500">Abre «Preus i marges» en Google Sheets, copia la dirección de arriba del navegador y pégala aquí.</p>
+                </form>
               )}
               <Drop accept=".xlsx" onFiles={loadExcel}>
                 <div className="font-medium">{driveEnabled ? "O arrastra un «Preus i marges.xlsx»" : "Arrastra «Preus i marges.xlsx»"}</div>
