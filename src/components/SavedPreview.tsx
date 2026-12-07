@@ -45,9 +45,9 @@ export default function SavedPreview({ saved, onClose }: { saved: Saved; onClose
           </button>
         </div>
       </div>
-      <div className="overflow-x-auto">
+      <div className="overflow-auto overscroll-contain" style={{ maxHeight: "calc(var(--work-h, 70dvh) - 24px)" }}>
         <table className="w-full text-sm tabular-nums">
-          <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-800/40">
+          <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 shadow-[inset_0_-1px_0_#e2e8f0] dark:bg-slate-800 dark:shadow-[inset_0_-1px_0_#1e293b]">
             <tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold">
               <th className="text-right">Fila</th>
               <th>CN</th>

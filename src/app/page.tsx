@@ -190,6 +190,14 @@ export default function Home() {
   const [done, setDone] = useState<Saved | null>(null);
   /** Zona que se desplaza (la página queda fija). */
   const workRef = useRef<HTMLDivElement>(null);
+  // Alto de esa zona en una variable CSS: las tablas no pasan de ahí y sus títulos quedan siempre visibles.
+  useEffect(() => {
+    const el = workRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => el.style.setProperty("--work-h", `${el.clientHeight}px`));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   /** Facturas plegadas. */
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const toggleDoc = (id: string) =>
@@ -590,9 +598,10 @@ export default function Home() {
               </div>
             )}
             {!isClosed && ls.length > 0 && (
-              <div className="overflow-x-auto">
+              // La tabla se desplaza dentro de su caja: así la fila de títulos queda fija arriba.
+              <div className="overflow-auto overscroll-contain" style={{ maxHeight: "calc(var(--work-h, 70dvh) - 96px)" }}>
                 <table className="w-full text-sm">
-                  <thead className="border-y border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-800/40">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 shadow-[inset_0_1px_0_#e2e8f0,inset_0_-1px_0_#e2e8f0] dark:bg-slate-800 dark:shadow-[inset_0_1px_0_#1e293b,inset_0_-1px_0_#1e293b]">
                     <tr className="[&>th]:px-2 [&>th]:py-2">
                       <th></th>
                       <th>CN</th>

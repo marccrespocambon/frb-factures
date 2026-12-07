@@ -60,7 +60,7 @@ body {
   body:has(#saved-preview) main { display: block !important; height: auto !important; padding: 0 !important; max-width: none !important; }
   #work { overflow: visible !important; height: auto !important; margin: 0 !important; padding: 0 !important; }
   #saved-preview { margin: 0 !important; overflow: visible !important; box-shadow: none !important; border-color: #ccc !important; }
-  #saved-preview .overflow-x-auto { overflow: visible !important; }
+  #saved-preview .overflow-auto { overflow: visible !important; max-height: none !important; }
   #saved-preview table { font-size: 9px; }
   #saved-preview td, #saved-preview th { padding: 3px 4px !important; }
   #saved-preview .min-w-64 { min-width: 0 !important; }
