@@ -1,7 +1,7 @@
-import type { Invoice } from "../schema";
+import type { Invoice, InvoiceLine } from "../schema";
 import type { Line } from "./lines";
 import { num } from "./lines";
-import { tableParser, type TableCfg } from "./table";
+import { sumOrTotal, tableParser, type TableCfg } from "./table";
 
 // Lectores propios de cada proveedor (tabla de productos por columnas). Las franjas x salen de sus
 // facturas de ejemplo. Si un proveedor cambia el formato, se ajustan aquí.
@@ -24,20 +24,19 @@ const colSum = (header: RegExp, x0: number, x1: number, from: "first" | "last" =
   const idx = lines.map((l, i) => (header.test(l.text) ? i : -1)).filter((i) => i >= 0);
   const i = from === "last" ? idx.at(-1) : idx[0];
   if (i == null) return null;
-  let sum = 0;
-  let any = false;
+  const vals: number[] = [];
   let miss = 0;
   for (const l of lines.slice(i + 1, i + 10)) {
     const it = l.items.find((it) => (it.x + it.x2) / 2 >= x0 && (it.x + it.x2) / 2 < x1 && num(it.s) != null);
     if (!it) {
-      if (any && ++miss >= 2) break;
+      if (vals.length && ++miss >= 2) break;
       continue;
     }
     miss = 0;
-    sum += num(it.s)!;
-    any = true;
+    vals.push(num(it.s)!);
   }
-  return any ? Math.round(sum * 100) / 100 : null;
+  // Si la última es el total de las anteriores, no se suma dos veces.
+  return sumOrTotal(vals);
 };
 
 /** Número de la línea siguiente a la cabecera, en la franja x. */
@@ -121,9 +120,10 @@ const sumAll = (lines: Line[], re: RegExp, x0: number) => {
 
 /** Filas a precio 0 del mismo producto (en cualquier parte de la factura) = unidades regaladas. */
 function mergeFreeRows(inv: Invoice) {
-  const free = inv.lineas.filter((l) => !l.precio_unitario && !l.importe_neto);
+  const isFree = (l: InvoiceLine) => (!l.precio_unitario && !l.importe_neto) || (l.unidades_regalo ?? 0) >= l.cantidad;
+  const free = inv.lineas.filter(isFree);
   for (const g of free) {
-    const p = inv.lineas.find((l) => l !== g && (l.precio_unitario ?? 0) > 0 && ((g.codigo_nacional && l.codigo_nacional === g.codigo_nacional) || l.descripcion === g.descripcion));
+    const p = inv.lineas.find((l) => l !== g && !isFree(l) && (l.precio_unitario ?? 0) > 0 && ((g.codigo_nacional && l.codigo_nacional === g.codigo_nacional) || l.descripcion === g.descripcion));
     if (!p) continue;
     const lab = p.unidades_regalo ? p.descuento_pct_2 : p.descuento_pct_1;
     p.cantidad += g.cantidad;
@@ -894,6 +894,191 @@ const CFGS: TableCfg[] = [
           l.descuento_pct_1 = Math.round((d / sub) * 10000) / 100;
           l.importe_neto = null;
         }
+      }
+    },
+  },
+  {
+    name: "Kreamarket",
+    detect: has(/kreamarket\.com/i),
+    proveedor: "Kreamarket",
+    cols: [
+      ["ref", 30, 105],
+      ["qty", 105, 145],
+      ["desc", 145, 420],
+      ["price", 420, 480],
+      ["dto", 480, 515],
+      ["importe", 515, 570],
+    ],
+    first: /^[A-Z0-9]{3,6}$/,
+    descCont: true,
+    iva: 21,
+    numero: (lines) => lines.map((l) => l.text.match(/^FACTURA\s+(\w\s*\d+)/)?.[1]).find(Boolean)?.replace(/\s/g, "") ?? null,
+    fecha: textOnLine(/^FECHA/, 490, 540),
+    base: nextLine(/^TOTAL IMP/, 250, 300),
+    total: nextLine(/^TOTAL IMP/, 480, 560),
+  },
+  {
+    // Cada producto ocupa 3-4 líneas: la descripción y el «% IVA / RE» se parten por encima y por debajo de la fila.
+    name: "L'Oréal",
+    detect: has(/L'OREAL ESPA[ÑN]A S\.A\./i),
+    proveedor: "L'Oréal",
+    laboratorio: "L'Oréal",
+    cols: [
+      ["ref", 125, 170],
+      ["desc", 200, 282],
+      ["qty", 282, 310],
+      ["price", 330, 372],
+      ["dto", 390, 412],
+      ["dto", 430, 457],
+      ["dto", 480, 500],
+      ["importe", 530, 580],
+    ],
+    first: /^[A-Z]{1,3}$/,
+    descOptional: true,
+    numero: (lines) => lines.find((l) => /^\w{1,3} \d{10} \d\d\/\d\d\/\d{4}/.test(l.text))?.items[1].s ?? null,
+    fecha: (lines) => lines.find((l) => /^\w{1,3} \d{10} \d\d\/\d\d\/\d{4}/.test(l.text))?.items[2].s ?? null,
+    base: (lines) => onLine(/^Base imponible/, 520)(lines),
+    total: (lines) => onLine(/^Importe Total/, 520)(lines),
+    post(inv, lines) {
+      const isRow = (l: Line) => /^[A-Z]{1,3}$/.test(l.items[0]?.s ?? "") && l.items[0].x < 35 && l.items.some((it) => it.x > 280 && it.x < 310 && /^\d+$/.test(it.s));
+      const rows = lines.filter(isRow);
+      rows.forEach((r, i) => {
+        const cur = inv.lineas[i];
+        if (!cur) return;
+        // Líneas vecinas (hasta 14 pt por encima y 8 por debajo) que no son otra fila.
+        const near = lines.filter((l) => l.page === r.page && l !== r && !isRow(l) && l.y - r.y < 14 && r.y - l.y < 8 && l.items.length <= 3);
+        const desc = [...near.filter((l) => l.y > r.y), r, ...near.filter((l) => l.y < r.y)]
+          .flatMap((l) => l.items.filter((it) => it.x >= 200 && it.x < 282).map((it) => it.s))
+          .join(" ");
+        if (desc) cur.descripcion = desc.replace(/\s+/g, " ").trim().slice(0, 160);
+        const ivaTxt = [...near.filter((l) => l.y > r.y), r, ...near.filter((l) => l.y < r.y)]
+          .flatMap((l) => l.items.filter((it) => it.x >= 35 && it.x < 66).map((it) => it.s))
+          .join("");
+        const nums = ivaTxt.split("/").map((x) => Number(x)).filter((x) => !Number.isNaN(x));
+        const iva = nums.find((x) => [4, 10, 21].includes(x));
+        if (iva != null) cur.iva_pct = iva;
+        const re = nums.find((x) => [0.5, 1.4, 5.2].includes(x));
+        if (re != null) cur.recargo_pct = re;
+      });
+      // Expositores y material a 0 €.
+      inv.lineas = inv.lineas.filter((l) => (l.precio_unitario ?? 0) > 0);
+      // Los descuentos vienen en € y en %: se usan solo los %.
+    },
+  },
+  {
+    name: "Lacer",
+    detect: has(/lacer\.es|Lacer S\.A/i),
+    proveedor: "Lacer",
+    laboratorio: "Lacer",
+    cols: [
+      ["code", 0, 75],
+      ["desc", 75, 285],
+      ["ref", 285, 335],
+      ["qty", 335, 385],
+      ["price", 385, 440],
+      ["bruto", 440, 490],
+      ["iva", 530, 570],
+    ],
+    skip: /Vencimiento|Fecha operación|^\*/,
+    numero: (lines) => lines.map((l) => l.items.find((it) => it.x < 60 && /^20\d{8}$/.test(it.s))?.s).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.items.find((it) => it.x < 60 && /^\d\d\.\d\d\.\d{4}$/.test(it.s))?.s).find(Boolean) ?? null,
+    base: colSum(/Base.*% IVA/, 270, 310),
+    total: (lines) => onLine(/TOTAL EUR/, 520)(lines),
+    // Debajo de cada producto: «Descuento Material 13,00% 9,75-» (uno o varios).
+    post(inv, lines) {
+      // «*Dto. Volumen s/ 354,18 12,00 % 42,50-»: descuento extra para los productos marcados con «*».
+      const vol = lines.find((l) => /^\*Dto\./.test(l.text))?.items.find((it) => num(it.s) != null && it.x > 400 && it.x < 440);
+      const volPct = vol ? num(vol.s) : null;
+      // «178687.6 FLAVIA NOCTA»: CN pegado a la descripción.
+      for (const l of inv.lineas) {
+        const m = l.descripcion.match(/^(\d{6}\.\d)\s+(.*)$/);
+        if (m) [l.codigo_nacional, l.descripcion] = [m[1], m[2]];
+        if (/\*$/.test(l.descripcion) && volPct) l.descuento_pct_2 = volPct;
+        l.descripcion = l.descripcion.replace(/\s*\*$/, "");
+      }
+      let i = -1;
+      for (const l of lines) {
+        if (l.items.some((it) => it.x >= 285 && it.x < 335 && /^\d{6}$/.test(it.s)) && l.items.some((it) => it.x >= 335 && it.x < 385)) i++;
+        const cur = inv.lineas[i];
+        if (!cur || !/^Descuento/.test(l.text)) continue;
+        const pct = l.items.find((it) => /%$/.test(it.s));
+        if (!pct) continue;
+        const d = num(pct.s)!;
+        if (cur.descuento_pct_1 == null && !cur.descuento_pct_2) cur.descuento_pct_1 = d;
+        else if (cur.descuento_pct_1 == null) [cur.descuento_pct_1, cur.descuento_pct_2] = [d, cur.descuento_pct_2];
+        else cur.descuento_pct_2 = Math.round((1 - (1 - (cur.descuento_pct_2 ?? 0) / 100) * (1 - d / 100)) * 10000) / 100;
+      }
+    },
+  },
+  {
+    name: "NAOS",
+    detect: has(/Naos Skin Care/i),
+    proveedor: "NAOS",
+    laboratorio: "NAOS",
+    cols: [
+      ["ref", 0, 75],
+      ["desc", 75, 268],
+      ["qty", 268, 320],
+      ["free", 320, 372],
+      ["price", 372, 410],
+      ["dto", 410, 450],
+      // «Dto. Factura»: descuento de toda la factura, no incluido en el importe de la línea.
+      ["dto", 450, 480],
+      ["iva", 490, 520],
+      ["importe", 530, 590],
+    ],
+    refIsCN: true,
+    numero: (lines) => lines.map((l) => l.text.match(/^Factura (\d{6,})$/)?.[1]).find(Boolean) ?? null,
+    fecha: textOnLine(/^Fecha/, 120, 300),
+    base: colSum(/^IVA\b.*Base IVA/, 330, 370),
+    total: colSum(/^IVA\b.*Base IVA/, 540, 590),
+    post(inv) {
+      for (const l of inv.lineas) l.importe_neto = null;
+      mergeFreeRows(inv);
+      // Muestras, expositores y regalos de otro producto (solo unidades bonificadas): no se añaden.
+      inv.lineas = inv.lineas.filter((l) => !(l.unidades_regalo && l.unidades_regalo >= l.cantidad));
+    },
+  },
+  {
+    name: "Nestlé",
+    detect: has(/NESTL[ÉE]\s+ESPA[ÑN]A/i),
+    proveedor: "Nestlé",
+    laboratorio: "Nestlé",
+    cols: [
+      ["ref", 80, 130],
+      ["desc", 130, 285],
+      // «Total u.c.»: unidades (las cajas ya convertidas).
+      ["qty", 495, 525],
+      ["price", 335, 375],
+      ["bruto", 375, 415],
+      ["importe", 415, 455],
+    ],
+    first: /^(\d{8,14}|\d{6}\.\d)$/,
+    refIsCN: false,
+    numero: nextText(/^Fecha Factura Número Factura/, 100, 170),
+    fecha: nextText(/^Fecha Factura Número Factura/, 20, 100),
+    base: nextLine(/^Neto General Imponible/, 375, 420),
+    total: nextLine(/^Neto General Imponible/, 495, 540),
+    post(inv, lines) {
+      // Debajo: «Descuento del 25.00% 6,87-» (sobre el bruto, se suman). IVA por código de la tabla del pie.
+      const isRow = (l: Line) => /^(\d{8,14}|\d{6}\.\d)$/.test(l.items[0]?.s ?? "") && l.items.length >= 8;
+      const h = lines.findIndex((l) => /^Cod % Base/.test(l.text));
+      const map = new Map<string, number>();
+      for (const l of lines.slice(h + 1, h + 8)) {
+        if (/^\d$/.test(l.items[0]?.s ?? "") && l.items[1] && num(l.items[1].s) != null) map.set(l.items[0].s, num(l.items[1].s)!);
+      }
+      let i = -1;
+      for (const l of lines) {
+        if (isRow(l)) {
+          i++;
+          const c = l.items.find((it) => it.x >= 455 && it.x < 480)?.s;
+          if (c && map.has(c) && inv.lineas[i]) inv.lineas[i].iva_pct = map.get(c)!;
+          if (/^\d{6}\.\d$/.test(l.items[0].s) && inv.lineas[i]) inv.lineas[i].codigo_nacional = l.items[0].s;
+          continue;
+        }
+        const cur = inv.lineas[i];
+        const m = l.text.match(/^Descuento del ([\d.,]+)%/);
+        if (cur && m) cur.descuento_pct_1 = Math.round(((cur.descuento_pct_1 ?? 0) + Number(m[1])) * 100) / 100;
       }
     },
   },

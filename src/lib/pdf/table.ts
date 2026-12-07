@@ -23,6 +23,8 @@ export type TableCfg = {
   first?: RegExp;
   /** La descripción puede seguir en las líneas de debajo. */
   descCont?: boolean;
+  /** Admite filas sin descripción (la pone luego `post`). */
+  descOptional?: boolean;
   /** Ignora las filas cuya descripción cumpla esto. */
   skip?: RegExp;
   /** Los descuentos vienen en € (no en %). */
@@ -103,7 +105,7 @@ export function tableParser(cfg: TableCfg) {
         const importe = n("importe").at(-1) ?? null;
         const okFirst = !cfg.first || cfg.first.test(l.items[0]?.s ?? "");
         if (!desc && loose && loose.page === l.page && loose.y - l.y < 10) desc = loose.desc;
-        const isRow = okFirst && (qty != null || free > 0) && desc.length >= 2 && /[A-Za-zÀ-ÿ]/.test(desc) && (price != null || importe != null || bruto != null);
+        const isRow = okFirst && (qty != null || free > 0) && (cfg.descOptional || (desc.length >= 2 && /[A-Za-zÀ-ÿ]/.test(desc))) && (price != null || importe != null || bruto != null);
 
         if (!isRow) {
           // Continuación de la descripción en la línea de debajo.
