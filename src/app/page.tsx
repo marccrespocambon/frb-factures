@@ -7,6 +7,7 @@ import { cost, eur, fixRe, margin, normalizeLine, priceForMargin, RE_BY_IVA } fr
 import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
+import { loadFarmatic, parseFarmatic, saveFarmatic, type Farmatic } from "@/lib/farmatic";
 import InstallButton from "@/components/InstallButton";
 import SavedPreview, { type Saved } from "@/components/SavedPreview";
 import { parseInvoice } from "@/lib/pdf/parsers";
@@ -42,13 +43,14 @@ type Line = {
 let seq = 0;
 const uid = () => `${Date.now().toString(36)}-${seq++}`;
 
-function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string | null) {
+function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string | null, farm: Farmatic | null) {
   const m = findMatch(cat, cn || null, desc);
+  const code = cn || m?.item.cn || "";
   return {
     match: m,
-    cn: cn || m?.item.cn || "",
-    // El «preu abans» saldrá de la base de datos (Farmatic). Hasta tenerla, se deja vacío.
-    preuAbans: null,
+    cn: code,
+    // «Preu abans» = el PVP que tiene ahora en Farmatic (almacén subido).
+    preuAbans: (code && farm?.pvp[code]) || null,
     lab: m?.item.lab ?? labDefault ?? "",
   };
 }
@@ -124,6 +126,41 @@ function NumInput({ value, onChange, w = "w-20", placeholder, highlight }: { val
   );
 }
 
+/** Almacén de Farmatic: de dónde sale el «preu abans». */
+function FarmaticRow({ farmatic, error, onFile }: { farmatic: Farmatic | null; error: string | null; onFile: (f: File) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const n = farmatic ? Object.keys(farmatic.pvp).length : 0;
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-3 text-sm dark:border-slate-800">
+      <input
+        ref={ref}
+        type="file"
+        accept=".xls,.XLS"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onFile(f);
+          e.target.value = "";
+        }}
+      />
+      {farmatic ? (
+        <span className="text-slate-600 dark:text-slate-400">
+          💊 <b className="font-medium text-ink dark:text-slate-200">Farmatic</b>: {n.toLocaleString("es-ES")} precios para el «preu abans»
+          {farmatic.fecha ? ` · almacén del ${farmatic.fecha}` : ""} ·{" "}
+          <button className="text-brand-700 underline dark:text-brand-400" onClick={() => ref.current?.click()}>
+            actualizar
+          </button>
+        </span>
+      ) : (
+        <button className="text-brand-700 underline dark:text-brand-400" onClick={() => ref.current?.click()}>
+          💊 Sube el «Almacén Completo» de Farmatic (.XLS) para rellenar el «preu abans»
+        </button>
+      )}
+      {error && <p className="mt-1 text-red-600">{error}</p>}
+    </div>
+  );
+}
+
 function Drop({ accept, multiple, compact, onFiles, children }: { accept: string; multiple?: boolean; compact?: boolean; onFiles: (f: File[]) => void; children: React.ReactNode }) {
   const ref = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
@@ -184,6 +221,26 @@ export default function Home() {
     preloadGoogle();
   }, []);
   const [catalog, setCatalog] = useState<CatalogRow[]>([]);
+  const [farmatic, setFarmatic] = useState<Farmatic | null>(null);
+  const [farmError, setFarmError] = useState<string | null>(null);
+  useEffect(() => setFarmatic(loadFarmatic()), []);
+  /** Almacén de Farmatic: se guarda en el navegador y rellena el «preu abans» de las líneas que no lo tienen. */
+  async function loadFarmaticFile(f: File) {
+    setFarmError(null);
+    try {
+      const farm = parseFarmatic(await f.arrayBuffer());
+      saveFarmatic(farm);
+      setFarmatic(farm);
+    } catch (e) {
+      setFarmError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  const farmRef = useRef<Farmatic | null>(null);
+  useEffect(() => {
+    farmRef.current = farmatic;
+    if (!farmatic) return;
+    setLines((ls) => ls.map((l) => (l.preuAbans == null && l.cn && farmatic.pvp[normCN(l.cn) ?? ""] ? { ...l, preuAbans: farmatic.pvp[normCN(l.cn)!] } : l)));
+  }, [farmatic]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [lines, setLines] = useState<Line[]>([]);
   const [bookError, setBookError] = useState<string | null>(null);
@@ -240,7 +297,12 @@ export default function Home() {
 
   function applyCatalog(cat: CatalogRow[]) {
     setCatalog(cat);
-    setLines((prev) => prev.map((l) => ({ ...l, ...prefill(cat, l.cn, l.desc, l.lab || null) })));
+    setLines((prev) =>
+      prev.map((l) => {
+        const p = prefill(cat, l.cn, l.desc, l.lab || null, farmRef.current);
+        return { ...l, ...p, preuAbans: l.preuAbans ?? p.preuAbans };
+      }),
+    );
   }
 
   /** Abre la hoja de Google: la última usada, o la que se elija en el selector de Drive. */
@@ -350,7 +412,7 @@ export default function Home() {
                   transfer: l.transfer ?? false,
                   preuAra: null,
                   target: DEFAULT_MARGIN,
-                  ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor),
+                  ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor, farmatic),
                 } satisfies Line;
               }),
             ]);
@@ -360,7 +422,7 @@ export default function Home() {
         }),
       );
     },
-    [catalog],
+    [catalog, farmatic],
   );
 
   const update = (id: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -380,7 +442,7 @@ export default function Home() {
     setLines((ls) =>
       ls.map((l) => {
         if (l.id !== id) return l;
-        const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null);
+        const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null, farmatic);
         // En una línea a mano aún sin precio, se rellenan PVL y descuento con lo último del Excel.
         const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: fixRe(p.match.item.re ?? null) ?? l.re } : {};
         return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab };
@@ -562,13 +624,22 @@ export default function Home() {
                   <p className="w-full text-xs text-slate-500">Abre «Preus i marges» en Google Sheets, copia la dirección de arriba del navegador y pégala aquí.</p>
                 </form>
               )}
-              <Drop accept=".xlsx" onFiles={loadExcel}>
+              <Drop
+                accept=".xlsx"
+                onFiles={(fs) => {
+                  // Si arrastran aquí el almacén de Farmatic (.XLS), también vale.
+                  const farm = fs.find((f) => /\.xls$/i.test(f.name));
+                  if (farm) loadFarmaticFile(farm);
+                  else loadExcel(fs);
+                }}
+              >
                 <div className="font-medium">{driveEnabled ? "O arrastra un «Preus i marges.xlsx»" : "Arrastra «Preus i marges.xlsx»"}</div>
                 <div className="text-sm text-slate-500">o haz clic para elegirlo{driveEnabled ? " (se descargará una copia actualizada)" : ""}</div>
               </Drop>
             </>
           )}
           {bookError && <p className="mt-2 text-sm text-red-600">{bookError}</p>}
+          <FarmaticRow farmatic={farmatic} error={farmError} onFile={loadFarmaticFile} />
         </div>
 
         <div className={cardCls + " p-5"}>
@@ -780,7 +851,7 @@ export default function Home() {
                           </td>
                           <td className="pt-3 text-right font-medium tabular-nums">{eur(c.total)}</td>
                           <td className="text-right">
-                            <NumInput w="w-36" placeholder="Falta base de datos" value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
+                            <NumInput w="w-36" placeholder={farmatic ? "No está en Farmatic" : "Sube Farmatic"} value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
                           </td>
                           <td className="text-right">
                             <NumInput value={pa} placeholder={issue === "price" ? "poner" : undefined} highlight={issue === "price"} onChange={(v) => update(l.id, { preuAra: v, target: null })} />
