@@ -639,7 +639,15 @@ export default function Home() {
                   {catalog.length.toLocaleString("es-ES")} productos · filas nuevas desde la {book.last + 1}
                 </div>
               </div>
-              <button className="ml-auto text-sm text-brand-700 underline dark:text-brand-400" onClick={() => setBook(null)}>
+              <button className="ml-auto text-sm text-brand-700 underline dark:text-brand-400" onClick={() => {
+                  // Se olvida la hoja recordada: si no, el botón grande volvería a abrir la misma.
+                  setBook(null);
+                  rememberFile(null);
+                  setRemembered(null);
+                  setFarmInSheet(false);
+                  if (driveEnabled) setShowLink(true);
+                }}
+              >
                 cambiar
               </button>
             </div>
