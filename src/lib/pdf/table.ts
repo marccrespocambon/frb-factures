@@ -162,7 +162,11 @@ export function tableParser(cfg: TableCfg) {
         const dtos = n("dto").filter((d) => d > 0);
         if (cfg.dtoEur || f.dtoEur) {
           const e = [...n("dtoEur"), ...(cfg.dtoEur ? dtos : [])].reduce((a, b) => a + b, 0);
-          if (e) line.descuento_importe = e;
+          if (e) {
+            line.descuento_importe = e;
+            // El % sale de descuento € / bruto: si no hay columna de bruto, precio × cantidad.
+            if (line.importe_bruto == null && price != null) line.importe_bruto = Math.round(price * qty * 100) / 100;
+          }
         } else if (dtos.length) {
           line.descuento_pct_1 = dtos[0];
           if (dtos.length > 1) line.descuento_pct_2 = snap((1 - dtos.slice(1).reduce((a, d) => a * (1 - d / 100), 1)) * 100);

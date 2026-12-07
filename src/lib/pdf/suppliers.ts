@@ -1082,6 +1082,168 @@ const CFGS: TableCfg[] = [
       }
     },
   },
+  {
+    name: "Opella",
+    detect: has(/Opella Healthcare/i),
+    proveedor: "Opella",
+    laboratorio: "Opella (Sanofi)",
+    cols: [
+      ["code", 0, 75],
+      ["desc", 75, 215],
+      ["qty", 215, 265],
+      ["price", 320, 370],
+      ["dtoEur", 380, 440],
+      ["importe", 440, 510],
+    ],
+    first: /^\d{6}$/,
+    descCont: true,
+    numero: (lines) => lines.find((l) => /^FACTURA$/.test(l.text)) && (lines[lines.findIndex((l) => /^FACTURA$/.test(l.text)) + 1]?.items[0]?.s ?? null),
+    fecha: textOnLine(/^Fecha Factura/, 120, 200),
+    base: (lines) => onLine(/Neto Factura/, 520)(lines),
+    total: inText(/Importe a pagar\s+([\d.,]+)/),
+    post(inv, lines) {
+      // «10,00/1,40»: IVA / recargo.
+      let i = -1;
+      for (const l of lines) {
+        if (!/^\d{6}$/.test(l.items[0]?.s ?? "") || !l.items.some((it) => it.x > 270 && it.x < 300 && /UNT|UN/.test(it.s))) continue;
+        i++;
+        const m = l.text.match(/(\d+,\d+)\/(\d+,\d+)/);
+        if (m && inv.lineas[i]) [inv.lineas[i].iva_pct, inv.lineas[i].recargo_pct] = [num(m[1]), num(m[2])];
+      }
+    },
+  },
+  {
+    // Cada producto en dos líneas: «código + descripción (+ CN)» y debajo «3 ST precio dto neto importe IVA».
+    name: "Perrigo",
+    detect: has(/Perrigo Espa[ñn]a/i),
+    proveedor: "Perrigo",
+    laboratorio: "Perrigo",
+    cols: [
+      ["qty", 0, 100],
+      ["price", 100, 200],
+      ["dto", 200, 280],
+      ["importe", 370, 460],
+      ["iva", 460, 520],
+    ],
+    first: /^\d+ ST$/,
+    descOptional: true,
+    numero: (lines) => lines.map((l) => l.text.match(/^(\d{10}) \/ \d\d\.\d\d\.\d{4}$/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/^\d{10} \/ (\d\d\.\d\d\.\d{4})$/)?.[1]).find(Boolean) ?? null,
+    base: inText(/Importe total IVA excluido :\s*([\d.,]+)/),
+    total: inText(/^Importe a pagar :\s*([\d.,]+)/),
+    post(inv, lines) {
+      let i = -1;
+      lines.forEach((l, k) => {
+        if (!/^\d+ ST$/.test(l.items[0]?.s ?? "")) return;
+        i++;
+        const above = lines[k - 1];
+        const cur = inv.lineas[i];
+        if (!cur || !above) return;
+        cur.referencia_proveedor = above.items[0]?.s ?? null;
+        let d = above.items.slice(1).map((it) => it.s).join(" ");
+        const cn = d.match(/\s(\d{6}(?:\.\d)?)$/);
+        if (cn) {
+          cur.codigo_nacional = cn[1];
+          d = d.slice(0, cn.index);
+        }
+        cur.descripcion = d.replace(/\s*PRECIOESP$/, "").trim();
+      });
+      // IVA y recargo del pie, para las líneas que no traen IVA (si solo hay un tipo).
+      const ivas = lines.map((l) => l.text.match(/^([\d,]+) % IVA de/)?.[1]).filter(Boolean);
+      const res = lines.map((l) => l.text.match(/^([\d,]+)% ES RE/)?.[1]).filter(Boolean);
+      for (const l of inv.lineas) {
+        if (l.iva_pct == null && ivas.length === 1) l.iva_pct = num(ivas[0]);
+        if (res.length === 1) l.recargo_pct = num(res[0]);
+      }
+    },
+  },
+  {
+    // Asesoría: un concepto con importe, sin unidades.
+    name: "Pharmplus 360",
+    detect: has(/PHARMPLUS 360/i),
+    proveedor: "Pharmplus 360",
+    cols: [],
+    numero: (lines) => lines.map((l) => l.text.match(/^FACTURA (\d+)$/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/^Data: (\S+)/)?.[1]).find(Boolean) ?? null,
+    base: (lines) => onLine(/^Base imposable/, 370, 420)(lines),
+    total: (lines) => onLine(/^TOTAL/, 370, 420)(lines),
+    post(inv, lines) {
+      const h = lines.findIndex((l) => /^Concepte/.test(l.text));
+      const iva = num(lines.map((l) => l.text.match(/^IVA \((\d+)%\)/)?.[1]).find(Boolean));
+      for (const l of lines.slice(h + 1)) {
+        if (/^Base imposable/.test(l.text)) break;
+        const amt = l.items.find((it) => it.x > 370 && num(it.s) != null);
+        const desc = l.items.filter((it) => it.x < 370).map((it) => it.s).join(" ");
+        if (!amt || !desc) continue;
+        inv.lineas.push({
+          codigo_nacional: null, referencia_proveedor: null, descripcion: desc, cantidad: 1,
+          precio_unitario: num(amt.s), importe_bruto: null, descuento_pct_1: null, descuento_pct_2: null,
+          descuento_importe: null, importe_neto: num(amt.s), iva_pct: iva ?? 21, recargo_pct: 0,
+        });
+      }
+      if (/IRPF/.test(lines.map((l) => l.text).join(" "))) inv.notas = "Lleva retención de IRPF (servicio profesional).";
+    },
+  },
+  {
+    name: "Pierre Fabre",
+    detect: has(/Pierre Fabre Ib[ée]rica/i),
+    proveedor: "Pierre Fabre",
+    laboratorio: "Pierre Fabre",
+    cols: [
+      ["code", 0, 58],
+      ["desc", 58, 180],
+      ["qty", 180, 210],
+      ["price", 210, 250],
+      ["bruto", 250, 300],
+      ["dto", 375, 410],
+      ["importe", 480, 515],
+      ["iva", 515, 545],
+    ],
+    first: /^\d{6}\.[\dA-Z]$|^\d{6,13}$/,
+    descCont: true,
+    numero: nextText(/^FECHA FACTURA/, 75, 145),
+    fecha: nextText(/^FECHA FACTURA/, 0, 75),
+    base: (lines) => onLine(/BASE IMPONIBLE/, 540)(lines),
+    total: (lines) => onLine(/TOTAL FACTURA/, 540)(lines),
+    post(inv) {
+      // «Compensación»: unidades sin cargo (sin total) → regalo del mismo producto.
+      for (const l of inv.lineas) {
+        if (l.importe_neto == null) {
+          l.unidades_regalo = l.cantidad;
+          l.descuento_pct_1 = 100;
+          l.precio_unitario = 0;
+        }
+      }
+      mergeFreeRows(inv);
+      inv.lineas = inv.lineas.filter((l) => !(l.unidades_regalo && l.unidades_regalo >= l.cantidad));
+    },
+  },
+  {
+    name: "Pileje",
+    detect: has(/Pileje, S\.L\.U|Pileje\b/i, /B64429921/),
+    proveedor: "Pileje",
+    laboratorio: "Pileje",
+    cols: [
+      ["ref", 30, 88],
+      ["desc", 88, 385],
+      ["qty", 385, 410],
+      ["price", 410, 450],
+      ["dto", 450, 485],
+      ["iva", 485, 520],
+      ["importe", 520, 580],
+    ],
+    first: /^[A-Z]{2,6}\d{2,5}$/,
+    cnInDesc: /CN:\s*(\d{6}\.\d)/,
+    numero: (lines) => lines.map((l) => l.text.match(/^FACTURA\s+(\w)\s+(\d+)/)).filter(Boolean).map((m) => m![1] + m![2])[0] ?? null,
+    fecha: textOnLine(/^FACTURA/, 190, 240),
+    base: (lines) => onLine(/^Neto/, 500)(lines),
+    total: (lines) => onLine(/^TOTAL/, 500)(lines),
+    post(inv) {
+      // Material de campaña a 0 €.
+      inv.lineas = inv.lineas.filter((l) => (l.precio_unitario ?? 0) > 0);
+      for (const l of inv.lineas) l.descripcion = l.descripcion.replace(/\s*CN:\s*\d{6}\.\d/, "");
+    },
+  },
 ];
 
 export const SUPPLIER_PARSERS = CFGS.map(tableParser);
