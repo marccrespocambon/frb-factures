@@ -7,6 +7,7 @@ import { cost, eur, margin, normalizeLine, priceForMargin, RE_BY_IVA } from "@/l
 import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
+import InstallButton from "@/components/InstallButton";
 import { parseInvoice } from "@/lib/pdf/parsers";
 import { appendToSheet, driveEnabled, getToken, preloadGoogle, NoAccessError, pickSpreadsheet, readSheet, rememberedFile, rememberFile, type SheetFile } from "@/lib/gsheet";
 
@@ -342,7 +343,7 @@ export default function Home() {
     <main className="mx-auto max-w-[1500px] px-4 pb-32 pt-8">
       <header className="mb-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="h-1.5 bg-gradient-to-r from-brand-500 via-brand-400 to-ink" />
-        <div className="flex items-center gap-5 px-6 py-5">
+        <div className="flex items-start gap-5 px-6 py-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo-rb.png" alt="Farmacia Riera Blanca" className="h-16 w-auto shrink-0" />
           <div>
@@ -351,6 +352,9 @@ export default function Home() {
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               Abre la hoja de precios y sube los PDFs de las facturas o albaranes. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa los datos, pon el precio y guarda las filas nuevas en la hoja.
             </p>
+          </div>
+          <div className="ml-auto shrink-0">
+            <InstallButton />
           </div>
         </div>
       </header>
