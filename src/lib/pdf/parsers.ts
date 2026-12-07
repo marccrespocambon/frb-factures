@@ -316,6 +316,6 @@ export function parseInvoice(lines: Line[]): Invoice {
     const g = genericInvoice(lines, text);
     if (g?.lineas.length) return { ...g, proveedor: inv.proveedor, laboratorio: inv.laboratorio ?? g.laboratorio, numero: inv.numero ?? g.numero, fecha: inv.fecha ?? g.fecha };
   }
-  if (!inv.lineas.length) inv.notas = `Se ha reconocido ${p.name} pero no se ha encontrado ninguna línea de producto: revisa el documento.`;
+  if (!inv.lineas.length && !inv.notas) inv.notas = `Se ha reconocido ${p.name} pero no se ha encontrado ninguna línea de producto: revisa el documento.`;
   return inv;
 }

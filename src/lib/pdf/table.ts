@@ -84,7 +84,7 @@ export function tableParser(cfg: TableCfg) {
       // Línea solo con descripción justo encima de una fila que no la trae (descripción en dos líneas
       // con los números centrados entre ellas).
       let loose: { page: number; y: number; desc: string } | null = null;
-      let abono = false;
+      const negs: InvoiceLine[] = [];
       for (const l of lines) {
         const f: Partial<Record<Field, string[]>> = {};
         for (const it of l.items) {
@@ -123,10 +123,9 @@ export function tableParser(cfg: TableCfg) {
         if (cfg.skip?.test(desc)) continue;
         qty ??= 0;
         // Abonos: cantidades e importes en negativo → se leen en positivo y se avisa.
-        if (qty < 0) {
-          qty = -qty;
-          abono = true;
-        }
+        // num() da siempre positivo: el signo se mira en el texto («-1», «51,80-»).
+        const minus = (k: Field) => (f[k] ?? []).some((x) => /^-\s?\d|\d-$/.test(x));
+        const neg = minus("qty") || minus("importe") || minus("bruto");
         const gift = free > 0 ? free : 0;
         if (gift && !cfg.qtyIncludesFree) qty += gift;
         if (qty <= 0) continue;
@@ -145,11 +144,11 @@ export function tableParser(cfg: TableCfg) {
           descripcion: desc.slice(0, 160),
           cantidad: qty,
           precio_unitario: price,
-          importe_bruto: gift || bruto == null ? null : abono ? Math.abs(bruto) : bruto,
+          importe_bruto: gift || bruto == null ? null : neg ? Math.abs(bruto) : bruto,
           descuento_pct_1: null,
           descuento_pct_2: null,
           descuento_importe: null,
-          importe_neto: importe == null ? null : abono ? Math.abs(importe) : importe,
+          importe_neto: importe == null ? null : neg ? Math.abs(importe) : importe,
           iva_pct: ivaLetter ?? (ivaS ? num(ivaS) : null) ?? cfg.iva ?? null,
           recargo_pct: n("re")[0] ?? null,
         };
@@ -173,6 +172,10 @@ export function tableParser(cfg: TableCfg) {
           line.descuento_pct_1 = Math.round((gift / qty) * 10000) / 100;
           line.descuento_pct_2 = lab ?? 0;
           line.descuento_importe = null;
+        }
+        if (neg) {
+          negs.push(line);
+          continue;
         }
         // Fila aparte con las unidades regaladas del mismo producto (descuento 100%).
         const p0 = lineas.at(-1);
@@ -199,10 +202,17 @@ export function tableParser(cfg: TableCfg) {
         total_factura: amount(lines, text, cfg.total),
         notas: null,
       };
-      if (abono) {
+      if (negs.length && !lineas.length) {
+        // Abono: todo en negativo → se lee en positivo y se avisa.
+        inv.lineas = negs;
         if (inv.base_imponible_total != null) inv.base_imponible_total = Math.abs(inv.base_imponible_total);
         if (inv.total_factura != null) inv.total_factura = Math.abs(inv.total_factura);
         inv.notas = "Abono: en el PDF las cantidades e importes van en negativo.";
+      } else if (negs.length) {
+        // Devoluciones dentro de una factura: no se añaden, pero cuentan para cuadrar la base.
+        const back = negs.reduce((a, l) => a + (l.importe_neto ?? (l.precio_unitario ?? 0) * l.cantidad), 0);
+        inv.otros_cargos = Math.round(((inv.otros_cargos ?? 0) - back) * 100) / 100;
+        inv.notas = `Incluye ${negs.length === 1 ? "una devolución" : `${negs.length} devoluciones`} (${negs.map((l) => l.descripcion).join(", ").slice(0, 120)}) que no se añaden.`;
       }
       cfg.post?.(inv, lines, text);
       return inv;
