@@ -16,7 +16,7 @@ type Book =
   | { kind: "xlsx"; wb: ExcelJS.Workbook; ws: ExcelJS.Worksheet; name: string; last: number }
   | { kind: "gsheet"; id: string; name: string; last: number };
 
-type Doc = { id: string; name: string; status: "loading" | "ok" | "error"; invoice?: Invoice; error?: string };
+type Doc = { id: string; name: string; status: "loading" | "ok" | "error"; invoice?: Invoice; error?: string; progress?: string };
 
 type Line = {
   id: string;
@@ -329,7 +329,12 @@ export default function Home() {
           try {
             const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
             if (!isPdf) throw new Error("Solo se pueden leer PDFs con texto. Añade las líneas a mano.");
-            const inv: Invoice = parseInvoice(await readPdfLines(file));
+            const read = await readPdfLines(file, (msg) => setDocs((d) => d.map((x) => (x.id === id ? { ...x, progress: msg } : x))));
+            const inv: Invoice = parseInvoice(read.lines);
+            if (read.ocr) {
+              const warn = "Leído de un escaneo (OCR): revisa bien los números, sobre todo si no cuadra con la base.";
+              inv.notas = inv.notas ? `${warn} ${inv.notas}` : warn;
+            }
             setDocs((d) => d.map((x) => (x.id === id ? { ...x, status: "ok", invoice: inv } : x)));
             setLines((prev) => [
               ...prev,
@@ -622,7 +627,7 @@ export default function Home() {
                   {inv.fecha ? ` · ${inv.fecha.split("-").reverse().join("/")}` : ""}
                 </div>
               )}
-              {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">Leyendo {doc.name}…</div>}
+              {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">{doc.progress ?? `Leyendo ${doc.name}…`}</div>}
               {doc.status === "error" && <div className="text-sm text-red-600">{doc.error}</div>}
               {isAbono && <span className={PILL.info}>↩ Abono</span>}
               {isPromo && <span className={PILL.brand}>🎁 Material promocional</span>}

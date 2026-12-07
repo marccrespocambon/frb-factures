@@ -302,7 +302,7 @@ export class UnknownSupplierError extends Error {}
 export function parseInvoice(lines: Line[]): Invoice {
   const text = lines.map((l) => l.text).join("\n");
   if (text.replace(/\s/g, "").length < 50) {
-    throw new UnknownSupplierError("Este PDF no tiene texto (es un escaneo o una foto). Añade las líneas a mano.");
+    throw new UnknownSupplierError("No se ha podido leer el texto de este PDF (el escaneo o la foto no se ve bien). Añade las líneas a mano.");
   }
   const p = PARSERS.find((x) => x.detect(text));
   if (!p) return genericInvoice(lines, text);

@@ -21,6 +21,8 @@ export function classify(h: string): Col | null {
   const t = norm(h);
   if (!/[A-Z]{2}|C\.?\s?N|%/.test(t)) return null;
   if (/PRECIO|PREU/.test(t) && /LOTE/.test(t) && !/N[º°]|UDS/.test(t)) return "price"; // «Precio Lote»
+  // «Precio con dto. Unitario» es el precio ya descontado; «Precio con Descuento» (sin «unitario»), el importe de la línea.
+  if (/(PRECIO|PREU)\s+(CON|AMB)\s+(DTO|DESC|DTE)/.test(t)) return /UNIT/.test(t) ? "other" : "importe";
   if (/\bEAN\b|GTIN|LOTE|CADUC|F\.?\s?CAD|PVPR?\b|P\.V\.P|PUNTO VERDE|CUOTA|ENVIO|POS(ICION)?\.?$|^LINEA$|^ALBAR|^FECHA|^TIPO$|^MARCA|CUBETA|BULTO|^UDM$|UNIDAD DE VENTA|^UNIDAD$/.test(t)) return "other";
   if (/(C\.?\s?N\.?|C\.?\s?NAC\.?|COD\.?\s*NAC\.?|NACIONAL)(\s|$|\/)/.test(t) && !/DESCRIP/.test(t)) return "code";
   if (/DESCRIP|DENOMINA|DESIGNA|CONCEPT|PRODUCTO|^DETALLE$/.test(t)) return "desc";
@@ -92,14 +94,15 @@ function headerAt(lines: Line[], k: number): Header | null {
 }
 
 /** Una línea que parece cabecera de otra tabla (resumen, faltas…). */
-const looksLikeOtherHeader = (l: Line) => many(l) === 0 && l.items.filter((i) => classify(i.s) && classify(i.s) !== "other").length >= 3;
+const looksLikeOtherHeader = (l: Line) => many(l) <= 1 && l.items.filter((i) => classify(i.s) && classify(i.s) !== "other").length >= 3;
 
 const CODE_RE = /^\d{5,8}([.-]\d)?$/;
 const CN_IN_TEXT = /\bC\.?\s?N\.?\s*:?\s*(\d{6}[.-]?\d?)\b/i;
 
 /** «4,00 UND», «13,00 €», «21,00% (IVA)», «5,20% (R.E.)» → solo el número. */
 function clean(s: string) {
-  const m = s.match(/^(-?[\d.,]*\d-?)\s*(%\s*)?(UND|UDS?|UNID\.?|UNIDADES|U|EUR|€|\((IVA|R\.?\s?E\.?)\))\.?$/i);
+  // (En escaneos puede colarse basura entre el número y la unidad: «12 yA PCE».)
+  const m = s.match(/^(-?[\d.,]*\d-?)\s*(%\s*)?(?:\S{1,3}\s+)?(UND|UDS?|UNID\.?|UNIDADES|U|UN|PCE|PZA?S?|EUR|€|\((IVA|R\.?\s?E\.?)\))\.?$/i);
   return m ? m[1] + (m[2] ? "%" : "") : s;
 }
 
@@ -194,10 +197,19 @@ const IVAS = new Set([0, 4, 5, 10, 21]);
 export function genericInvoice(lines: Line[], text: string): Invoice {
   let header: Header | null = null;
   for (let k = 0; k < lines.length && !header; k++) header = headerAt(lines, k);
-  const lineas = header ? tableRows(lines, header) : [];
-  // Sin cabecera reconocible (o sin filas debajo): se buscan filas que cuadren solas (uds × precio = importe).
-  if (!lineas.length) lineas.push(...looseRows(lines));
+  let lineas = header ? tableRows(lines, header) : [];
+  // Sin cabecera reconocible (o con una cabecera mal leída, típico de un escaneo): se buscan filas que
+  // cuadren solas (uds × precio − dto = importe) y se usan si salen más filas que cuadran.
+  const loose = looseRows(lines);
+  if (loose.length > lineas.filter(squares).length && loose.length >= lineas.length / 2) lineas = loose;
   return docInfo(lines, text, lineas);
+}
+
+/** La fila cuadra: unidades × precio − descuentos = importe. */
+function squares(l: InvoiceLine) {
+  if (l.importe_neto == null || l.precio_unitario == null) return false;
+  const f = (1 - (l.descuento_pct_1 ?? 0) / 100) * (1 - (l.descuento_pct_2 ?? 0) / 100);
+  return Math.abs(l.cantidad * l.precio_unitario * f - (l.descuento_importe ?? 0) - l.importe_neto) <= Math.max(0.05, l.importe_neto * 0.01);
 }
 
 /** Filas de la tabla de productos a partir de su cabecera. */
@@ -277,6 +289,8 @@ function tableRows(lines: Line[], header: Header): InvoiceLine[] {
     if (qty == null || qty < 0 || !Number.isInteger(qty) || qty > 100000 || rowDesc.length < 3 || !/[A-Za-z]{2}/.test(rowDesc)) continue;
     if (price == null && importe == null && bruto == null) continue;
     if (/^(TOTAL|SUBTOTAL|SUMA|BASE|IVA|PORTES)\b/i.test(desc)) continue;
+    // Un párrafo de texto legal con números al lado (pie de página) no es un producto.
+    if (rowDesc.length > 110 || rowDesc.split(/\s+/).length > 16) continue;
 
     // Unidades bonificadas en su propia columna: el total de unidades incluye las regaladas.
     let gift = 0;
@@ -306,6 +320,17 @@ function tableRows(lines: Line[], header: Header): InvoiceLine[] {
 
     // Descuentos: % o €. Si no lo dice el texto, se elige lo que cuadra con el importe.
     const dtos = r.v.dto ?? [];
+    // Cantidad con una marca de bolígrafo pegada (escaneos: «24✓» → «247»): si uds × precio no cuadra con el
+    // importe pero sí cuadra quitando las últimas cifras, se corrige.
+    if (!gift && price && importe && qty > 0) {
+      const f = dtos.reduce((a, s) => a * (1 - (num(s) ?? 0) / 100), 1);
+      const fits = (q: number) => Math.abs(q * price * f - importe) <= Math.max(0.05, importe * 0.01);
+      const q2 = Math.round(importe / (price * f));
+      if (!fits(qty) && q2 > 0 && fits(q2) && String(qty).startsWith(String(q2))) {
+        qty = q2;
+        line.cantidad = q2;
+      }
+    }
     const eur = vals("dtoEur");
     // Regalo tipo Cofares: «C.Ped 3 · C.Serv 4 · Bon 1».
     const cofaresGift = !gift && qs.length === 2 && qs[1] > qs[0] && dtos.length === 1 && !dtos[0].includes("%") && num(dtos[0]) === qs[1] - qs[0] ? qs[1] - qs[0] : 0;
@@ -386,31 +411,39 @@ function looseRows(lines: Line[]): InvoiceLine[] {
     }
     const v = nums.map((it) => num(it.s)!);
     const pct = nums.map((it) => it.s.includes("%"));
-    let found: { q: number; p: number; d: number; t: number } | null = null;
-    // Importe = el último número (o el penúltimo, si detrás va el IVA).
-    for (const ti of [v.length - 1, v.length - 2]) {
+    let found: { q: number; p: number; d: number; t: number; qx: number } | null = null;
+    // Importe = el último número (o el penúltimo / antepenúltimo, si detrás van PVP o IVA).
+    for (const ti of [v.length - 1, v.length - 2, v.length - 3]) {
       if (ti < 2 || found) continue;
       const t = v[ti];
       for (let qi = 0; qi < ti && !found; qi++) {
         const q = v[qi];
-        if (pct[qi] || !Number.isInteger(q) || q <= 0 || q > 10000) continue;
+        if (pct[qi] || !Number.isInteger(q) || q <= 0 || q > 100000) continue;
         for (let pi = qi + 1; pi < ti && !found; pi++) {
           const p = v[pi];
           if (pct[pi] || p <= 0) continue;
           const tol = Math.max(0.02, t * 0.005);
-          if (Math.abs(q * p - t) <= tol) found = { q, p, d: 0, t };
+          if (Math.abs(q * p - t) <= tol) found = { q, p, d: 0, t, qx: nums[qi].x };
           for (let di = pi + 1; di < ti && !found; di++) {
             const d = v[di];
-            if (d > 0 && d <= 100 && Math.abs(q * p * (1 - d / 100) - t) <= tol) found = { q, p, d, t };
+            if (d > 0 && d <= 100 && Math.abs(q * p * (1 - d / 100) - t) <= tol) found = { q, p, d, t, qx: nums[qi].x };
           }
         }
       }
     }
     if (!found) continue;
+    // Descripción = todo lo que hay a la izquierda de las unidades («ROSALGIN 500 MG 20 SOBRES»), sin el código.
+    const left = items.filter((it) => it.x < found.qx - 1 && !CODE_RE.test(it.s) && !/^\d{6,}([.-]\d)?$/.test(it.s));
+    if (left.some((it) => /[A-Za-zÁÉÍÓÚÑ]{2}/.test(it.s))) desc = left.map((it) => it.s).join(" ").trim();
     if (desc.length < 3 && orphan && orphan.page === l.page && orphan.y - l.y > 0 && orphan.y - l.y <= 12) desc = orphan.desc;
     orphan = null;
+    // Restos del margen de un escaneo («ur ABANICOS»).
+    desc = desc.replace(/^(?:[^\s\d]{1,2}\s+)+(?=[\dA-ZÁÉÍÓÚÑ])/, "");
+    // Código interno corto delante («5006 TALONARIOS…»).
+    const lead = desc.match(/^(\d{4,5})\s+(?=[A-ZÁÉÍÓÚÑ]{2})/);
+    if (lead) desc = desc.slice(lead[0].length);
     if (desc.length < 3) continue;
-    const code = items.map((it) => it.s).find((s) => CODE_RE.test(s)) ?? null;
+    const code = items.map((it) => it.s).find((s) => CODE_RE.test(s)) ?? lead?.[1] ?? null;
     out.push({
       codigo_nacional: null,
       referencia_proveedor: code,
