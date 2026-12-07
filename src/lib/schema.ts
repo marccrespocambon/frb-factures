@@ -37,5 +37,7 @@ export type Invoice = {
   lineas: InvoiceLine[];
   base_imponible_total: number | null;
   total_factura: number | null;
+  /** Cargos que entran en la base pero no son productos (portes, coste logístico…). */
+  otros_cargos?: number;
   notas: string | null;
 };

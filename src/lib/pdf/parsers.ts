@@ -1,6 +1,7 @@
 import type { Invoice, InvoiceLine } from "../schema";
 import { after, date, isNum, num, valueBelow, type Line } from "./lines";
 import { genericInvoice } from "./generic";
+import { SUPPLIER_PARSERS } from "./suppliers";
 
 // Un lector por formato de documento. Para añadir un proveedor nuevo:
 // 1. añade una función que reciba las líneas y devuelva un Invoice,
@@ -293,6 +294,7 @@ export const PARSERS: Parser[] = [
   { name: "Logista Pharma · factura", detect: (t) => /LOGISTA PHARMA/i.test(t) && /FACTURA/.test(t), parse: logistaFactura },
   { name: "Hidalfarma", detect: (t) => /HIDALPHARMA|hidalfarma\.com/i.test(t), parse: hidalfarma },
   { name: "Sisfarma", detect: (t) => /SIS FARMA|sis-farma\.com/i.test(t), parse: sisfarma },
+  ...SUPPLIER_PARSERS,
 ];
 
 export class UnknownSupplierError extends Error {}

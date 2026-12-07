@@ -21,8 +21,8 @@ export function normalizeLine(l: InvoiceLine) {
     d1 = gross > 0 ? (1 - l.importe_neto / gross) * 100 : 0;
   }
   if (pvl == null && l.importe_neto != null) pvl = l.importe_neto / qty;
-  // Un descuento en euros redondeado da 40,01% o 24,98%: se ajusta al entero si está a menos de 0,1.
-  if (d1 != null && Math.abs(d1 - Math.round(d1)) < 0.1) d1 = Math.round(d1);
+  // Un descuento en euros redondeado da 40,01% o 24,98%: se ajusta al entero si está a menos de 0,05.
+  if (d1 != null && Math.abs(d1 - Math.round(d1)) < 0.05) d1 = Math.round(d1);
   const iva = l.iva_pct ?? 21;
   const re = l.recargo_pct ?? RE_BY_IVA[iva] ?? 0;
   return {

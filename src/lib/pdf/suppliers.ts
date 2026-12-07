@@ -1,0 +1,485 @@
+import type { Invoice } from "../schema";
+import type { Line } from "./lines";
+import { num } from "./lines";
+import { tableParser, type TableCfg } from "./table";
+
+// Lectores propios de cada proveedor (tabla de productos por columnas). Las franjas x salen de sus
+// facturas de ejemplo. Si un proveedor cambia el formato, se ajustan aquí.
+
+const has = (...res: RegExp[]) => (t: string) => res.every((r) => r.test(t));
+/** Número del trozo que va en la misma línea que la etiqueta, en la franja x indicada. */
+const onLine = (re: RegExp, x0 = 0, x1 = 9999, from: "first" | "last" = "last") => (lines: Line[]) => {
+  const ls = lines.filter((l) => re.test(l.text));
+  const l = from === "last" ? ls.at(-1) : ls[0];
+  const it = l?.items.find((i) => (i.x + i.x2) / 2 >= x0 && (i.x + i.x2) / 2 < x1 && num(i.s) != null);
+  return it ? num(it.s) : null;
+};
+const textOnLine = (re: RegExp, x0 = 0, x1 = 9999) => (lines: Line[]) => {
+  const l = lines.find((l) => re.test(l.text));
+  return l?.items.find((i) => (i.x + i.x2) / 2 >= x0 && (i.x + i.x2) / 2 < x1)?.s ?? null;
+};
+
+/** Suma los números de una columna (franja x) en las líneas que siguen a una cabecera, hasta la primera sin número. */
+const colSum = (header: RegExp, x0: number, x1: number, from: "first" | "last" = "last") => (lines: Line[]) => {
+  const idx = lines.map((l, i) => (header.test(l.text) ? i : -1)).filter((i) => i >= 0);
+  const i = from === "last" ? idx.at(-1) : idx[0];
+  if (i == null) return null;
+  let sum = 0;
+  let any = false;
+  let miss = 0;
+  for (const l of lines.slice(i + 1, i + 10)) {
+    const it = l.items.find((it) => (it.x + it.x2) / 2 >= x0 && (it.x + it.x2) / 2 < x1 && num(it.s) != null);
+    if (!it) {
+      if (any && ++miss >= 2) break;
+      continue;
+    }
+    miss = 0;
+    sum += num(it.s)!;
+    any = true;
+  }
+  return any ? Math.round(sum * 100) / 100 : null;
+};
+
+/** Número de la línea siguiente a la cabecera, en la franja x. */
+const nextLine = (header: RegExp, x0: number, x1: number) => (lines: Line[]) => {
+  const i = lines.findLastIndex((l) => header.test(l.text));
+  const l = i >= 0 ? lines[i + 1] : undefined;
+  const it = l?.items.find((it) => (it.x + it.x2) / 2 >= x0 && (it.x + it.x2) / 2 < x1 && num(it.s) != null);
+  return it ? num(it.s) : null;
+};
+
+/** Texto de la línea siguiente a la cabecera, en la franja x. */
+const nextText = (header: RegExp, x0: number, x1: number, skip = 1) => (lines: Line[]) => {
+  const i = lines.findIndex((l) => header.test(l.text));
+  const l = i >= 0 ? lines[i + skip] : undefined;
+  return l?.items.find((it) => (it.x + it.x2) / 2 >= x0 && (it.x + it.x2) / 2 < x1)?.s ?? null;
+};
+/** Importe que sigue a una etiqueta dentro del texto de la línea («Precio Total 452,14 EUR»). */
+const inText = (re: RegExp) => (lines: Line[]) => {
+  for (const l of [...lines].reverse()) {
+    const m = l.text.match(re);
+    if (m) return num(m[1]);
+  }
+  return null;
+};
+/** Descuento % que sale solo, en la línea de debajo del producto (franja x). */
+const dtoBelow = (x0: number, x1: number, isRow: (l: Line) => boolean) => (inv: Invoice, lines: Line[]) => {
+  let i = -1;
+  for (const l of lines) {
+    if (isRow(l)) i++;
+    else if (inv.lineas[i] && l.items.length === 1 && (l.items[0].x + l.items[0].x2) / 2 >= x0 && (l.items[0].x + l.items[0].x2) / 2 < x1) {
+      const d = num(l.items[0].s);
+      if (d != null && d > 0 && d <= 100 && inv.lineas[i].descuento_pct_1 == null) inv.lineas[i].descuento_pct_1 = d;
+    }
+  }
+};
+
+/** Suma los importes (franja x) de las líneas entre dos marcas: portes, costes logísticos… */
+const otherCharges = (from: RegExp, to: RegExp, x0: number, x1: number) => (inv: Invoice, lines: Line[]) => {
+  const i = lines.findIndex((l) => from.test(l.text));
+  if (i < 0) return;
+  let sum = 0;
+  for (const l of lines.slice(i + 1)) {
+    if (to.test(l.text)) break;
+    const it = l.items.find((it) => (it.x + it.x2) / 2 >= x0 && (it.x + it.x2) / 2 < x1 && num(it.s) != null);
+    if (it) sum += num(it.s)!;
+  }
+  if (sum) inv.otros_cargos = Math.round(((inv.otros_cargos ?? 0) + sum) * 100) / 100;
+};
+
+/** PDFs con las letras separadas («R i n a s t e l», «2 | 0 | 4…»): se juntan otra vez. */
+function despace(lines: Line[]): Line[] {
+  return lines.map((l) => {
+    const items = l.items
+      .map((it) => (/^(\S )+\S$/.test(it.s) ? { ...it, s: it.s.replace(/ /g, "") } : { ...it }))
+      .reduce<typeof l.items>((acc, it) => {
+        const prev = acc.at(-1);
+        if (prev && it.x - prev.x2 < 3.6 && it.x - prev.x2 > -1 && (/^[\d.,-]$/.test(it.s) || /^[\d.,-]+$/.test(prev.s + it.s))) {
+          prev.s += it.s;
+          prev.x2 = it.x2;
+        } else acc.push(it);
+        return acc;
+      }, []);
+    return { ...l, items, text: items.map((i) => i.s).join(" ") };
+  });
+}
+
+const CFGS: TableCfg[] = [
+  {
+    name: "Abbott",
+    detect: has(/Abbott Laboratories/i),
+    proveedor: "Abbott",
+    laboratorio: "Abbott",
+    cols: [
+      ["ref", 50, 150],
+      ["desc", 150, 355],
+      ["qty", 355, 430],
+      ["price", 430, 500],
+      ["importe", 500, 550],
+      ["iva", 550, 600],
+    ],
+    first: /^\d{1,3}$/,
+    numero: /^Nº Factura$/,
+    fecha: (lines) => lines.find((l) => /Fecha de documento/.test(l.text))?.text ?? null,
+    base: { after: /^Total antes de Impuestos/ },
+    total: (lines) => onLine(/^Total$/, 500)(lines),
+    // Debajo de cada producto: «Precio:85.92€ Descuento:25%» (bruto de la línea) y «Código nacional 193187.0».
+    post(inv, lines) {
+      let i = -1;
+      for (const l of lines) {
+        if (/^\d{1,3}$/.test(l.items[0]?.s ?? "") && l.items.length >= 5) i++;
+        const cur = inv.lineas[i];
+        if (!cur) continue;
+        const pm = l.text.match(/Precio:\s*([\d.,]+)\s*€\s*Descuento:\s*([\d.,]+)\s*%/);
+        if (pm) {
+          const gross = Number(pm[1].replace(",", "."));
+          cur.precio_unitario = Math.round((gross / cur.cantidad) * 10000) / 10000;
+          cur.descuento_pct_1 = num(pm[2]);
+        }
+        const cn = l.text.match(/C[óo]digo nacional\s+(\d{6}[.-]?\d?)/i);
+        if (cn) cur.codigo_nacional = cn[1];
+        const re = l.items.find((it) => it.x > 550 && /%$/.test(it.s));
+        if (re && l.items.length <= 3 && /EAN/.test(l.text)) cur.recargo_pct = num(re.s);
+      }
+    },
+  },
+  {
+    name: "Actibios",
+    detect: has(/Actibios/i),
+    proveedor: "Actibios",
+    cols: [
+      ["ref", 0, 80],
+      ["desc", 80, 305],
+      ["qty", 305, 335],
+      ["price", 335, 372],
+      ["bruto", 372, 410],
+      ["dto", 410, 455],
+      ["importe", 455, 500],
+      ["ivaAmt", 500, 540],
+    ],
+    first: /^\d{6,8}$/,
+    descCont: true,
+    numero: { re: /^Factura$/, below: true },
+    fecha: { re: /^Fecha factura$/, below: true },
+    base: (lines) => onLine(/^Total factura/, 200, 300)(lines),
+    total: (lines) => onLine(/^Total factura/, 100, 200)(lines),
+    post: otherCharges(/^Otros conceptos/, /^Notas|^Condiciones/, 455, 500),
+  },
+  {
+    name: "Alter",
+    detect: has(/Alter Farmacia/i),
+    proveedor: "Alter",
+    laboratorio: "Alter",
+    cols: [
+      ["code", 0, 70],
+      ["ref", 70, 105],
+      ["desc", 105, 280],
+      ["iva", 280, 310],
+      ["qty", 310, 360],
+      ["price", 360, 410],
+      ["bruto", 410, 460],
+      ["dtoEur", 460, 520],
+      ["importe", 520, 600],
+    ],
+    first: /^\d{6,8}$/,
+    refIsCN: true,
+    descCont: true,
+    numero: { re: /^FACTURA$/ },
+    fecha: { re: /^Fecha$/ },
+    base: colSum(/BASE IMPONIBLE/, 320, 380),
+    total: { after: /^TOTAL FACTURA/ },
+    post(inv) {
+      // La columna «Artículo» es su código; el CN es la segunda.
+      for (const l of inv.lineas) if (l.referencia_proveedor && /^\d{6}$/.test(l.referencia_proveedor)) {
+        l.codigo_nacional = l.referencia_proveedor;
+      }
+    },
+  },
+  {
+    name: "Almirall",
+    detect: has(/www\.almirall\.com|Almirall, S\.A\./i),
+    proveedor: "Almirall",
+    laboratorio: "Almirall",
+    prep: despace,
+    cols: [
+      ["code", 10, 78],
+      ["desc", 78, 295],
+      ["iva", 295, 345],
+      ["qty", 345, 400],
+      ["price", 400, 470],
+      ["bruto", 470, 560],
+    ],
+    first: /^\d{6,13}$/,
+    descCont: false,
+    numero: (lines) => lines.map((l) => l.text.match(/Nº Factura:\s*(\d+)/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.find((l) => /^Barcelona,/.test(l.text))?.text.replace(/^Barcelona,\s*/, "").replace(/(\d) (?=\d)/g, "$1") ?? null,
+    base: (lines) => onLine(/^Subtotal/, 470)(lines),
+    total: (lines) => onLine(/Cuenta/, 470)(lines),
+    post(inv, lines) {
+      // Debajo de cada producto: «35 % Descuento por volumen de compras … 28,07 EUR».
+      let i = -1;
+      for (const l of lines) {
+        if (/^\d{6,13}$/.test(l.items[0]?.s ?? "") && l.items.length >= 5) i++;
+        const cur = inv.lineas[i];
+        if (!cur) continue;
+        const m = l.text.match(/^([\d,]+)\s*%\s*Descuento/);
+        if (m) {
+          const eur = num(l.items.filter((it) => it.x > 470).map((it) => it.s).find((s) => num(s) != null));
+          cur.descuento_pct_1 = (cur.descuento_pct_1 ?? 0) ? cur.descuento_pct_1 : num(m[1]);
+          if (eur != null) cur.importe_neto = Math.round((Math.abs(cur.importe_bruto ?? 0) - Math.abs(eur)) * 100) / 100;
+        }
+      }
+      // Descuento global por volumen (p. ej. «RX'S - FINANCIADOS SNS 83,64») entre «Total» y «Subtotal».
+      const ti = lines.findIndex((l) => /^Total\b/.test(l.text) && /UN/.test(l.text));
+      const si = lines.findIndex((l, k) => k > ti && /^Subtotal/.test(l.text));
+      if (ti >= 0 && si > ti) {
+        const tot = Math.abs(onLine(/^Total\b/, 470, 9999, "first")(lines.slice(ti, ti + 1)) ?? 0);
+        let eur = 0;
+        for (const l of lines.slice(ti + 1, si)) {
+          const it = l.items.find((it) => it.x > 470 && num(it.s) != null);
+          if (it) eur += Math.abs(num(it.s)!);
+        }
+        if (tot && eur) {
+          const pct = Math.round((eur / tot) * 10000) / 100;
+          for (const l of inv.lineas) {
+            if (l.descuento_pct_1) l.descuento_pct_2 = pct;
+            else l.descuento_pct_1 = pct;
+            l.importe_neto = null;
+          }
+        }
+      }
+      // Abonos («Factura Rectificativa Negativa»): importes en positivo, avisando.
+      if (/Rectificativa/i.test(lines.map((l) => l.text).join(" "))) {
+        for (const l of inv.lineas) {
+          l.cantidad = Math.abs(l.cantidad);
+          if (l.importe_bruto != null) l.importe_bruto = Math.abs(l.importe_bruto);
+        }
+        if (inv.base_imponible_total != null) inv.base_imponible_total = Math.abs(inv.base_imponible_total);
+        if (inv.total_factura != null) inv.total_factura = Math.abs(inv.total_factura);
+        inv.notas = "Factura rectificativa (abono): los importes son en negativo en el PDF.";
+      }
+      for (const l of inv.lineas) if (l.codigo_nacional && l.codigo_nacional.length > 7) l.codigo_nacional = null;
+    },
+  },
+  {
+    name: "Aquablue",
+    detect: has(/AQUABLUE PREMIUM WATER/i),
+    proveedor: "Aquablue",
+    cols: [
+      ["ref", 0, 45],
+      ["desc", 45, 185],
+      ["qty", 185, 200],
+      ["price", 200, 270],
+      ["dto", 270, 350],
+      ["importe", 440, 520],
+    ],
+    first: /^\d{6,10}$/,
+    iva: 21,
+    numero: { re: /^N\. FACTURA/, below: true },
+    fecha: { re: /^FECHA FACTURA/, below: true },
+    base: (lines) => onLine(/TOTAL \(EUR\)/, 310, 360)(lines),
+    total: (lines) => onLine(/TOTAL \(EUR\)/, 540)(lines),
+  },
+  {
+    name: "Arkopharma",
+    detect: has(/ARKOPHARMA LABORATORIOS/i),
+    proveedor: "Arkopharma",
+    laboratorio: "Arkopharma",
+    cols: [
+      ["code", 0, 60],
+      ["desc", 60, 265],
+      ["qty", 280, 325],
+      ["free", 362, 398],
+      ["dto", 398, 440],
+      ["price", 440, 500],
+      ["importe", 500, 560],
+      ["iva", 560, 600],
+    ],
+    first: /^[A-Z]{0,3}\d{4,7}$/,
+    qtyIncludesFree: true,
+    numero: { re: /^Nº FACTURA/, below: true },
+    fecha: { re: /^FECHA FACTURA/, below: true },
+    base: colSum(/^IMPONIBLE/, 150, 200),
+    total: colSum(/^IMPONIBLE/, 500, 560),
+  },
+  {
+    name: "Bayer",
+    detect: has(/Bayer Hispania/i),
+    proveedor: "Bayer",
+    laboratorio: "Bayer",
+    cols: [
+      ["ref", 75, 115],
+      ["desc", 115, 265],
+      ["qty", 265, 300],
+      ["price", 300, 345],
+      ["bruto", 345, 385],
+    ],
+    first: /^\d{2,4}$/,
+    descCont: true,
+    numero: /^No\.:/,
+    fecha: /^Fecha Factura:/,
+    base: (lines) => onLine(/^Sub-Total/, 500)(lines),
+    total: (lines) => onLine(/^Total \(EUR\)/, 500)(lines),
+    // Debajo de cada producto: «DESCUENTO POR VOLUMEN -19,00% -10,31», «DESCUENTO COMERCIAL -5,00% -2,71» (sobre
+    // el bruto, se suman), y las líneas «IVA 4,00%» / «IVA 0,50%» (recargo).
+    post(inv, lines) {
+      let i = -1;
+      for (const l of lines) {
+        if (/^\d{2,4}$/.test(l.items[0]?.s ?? "") && /\d\s*PI\b/.test(l.text)) i++;
+        const cur = inv.lineas[i];
+        if (!cur) continue;
+        const d = l.text.match(/DESCUENTO[^-]*-([\d,]+)%/);
+        if (d) cur.descuento_pct_1 = Math.round(((cur.descuento_pct_1 ?? 0) + num(d[1])!) * 100) / 100;
+        const v = l.text.match(/^IVA\s+([\d,]+)%$/);
+        if (v) {
+          const p = num(v[1])!;
+          if ([4, 10, 21].includes(p)) cur.iva_pct = p;
+          else if ([0.5, 1.4, 5.2].includes(p)) cur.recargo_pct = p;
+        }
+      }
+      for (const l of inv.lineas) l.descripcion = l.descripcion.replace(/\s*ES\/PT$/, "");
+    },
+  },
+  {
+    name: "Beiersdorf",
+    detect: has(/Beiersdorf S\.A/i),
+    proveedor: "Beiersdorf",
+    laboratorio: "Beiersdorf",
+    cols: [
+      ["ref", 0, 95],
+      ["desc", 95, 330],
+      ["qty", 450, 490],
+      ["price", 490, 530],
+      ["dto", 530, 700],
+      ["importe", 700, 770],
+      ["iva", 770, 800],
+    ],
+    first: /^\d{5}-\d{5}-\d{2}$/,
+    numero: (lines) => lines[lines.findIndex((l) => /^FACTURA \/ FECHA/.test(l.text)) + 1]?.items[0]?.s ?? null,
+    fecha: (lines) => lines[lines.findIndex((l) => /^FACTURA \/ FECHA/.test(l.text)) + 2]?.items[0]?.s ?? null,
+    base: nextLine(/BASE IMPONIBLE - EUR$/, 700, 800),
+    total: nextLine(/^TOTAL FACTURA - EUR/, 700, 800),
+    // El CN va en la línea de debajo del artículo («211639.9»).
+    post(inv, lines) {
+      let i = -1;
+      for (const l of lines) {
+        if (/^\d{5}-\d{5}-\d{2}$/.test(l.items[0]?.s ?? "")) i++;
+        else if (inv.lineas[i] && l.items.length === 1 && /^\d{6}\.\d$/.test(l.items[0].s)) inv.lineas[i].codigo_nacional = l.items[0].s;
+      }
+    },
+  },
+  {
+    name: "Bionet",
+    detect: has(/BIONET|CENTAURO VETERINARIA/i),
+    proveedor: "Bionet",
+    cols: [
+      ["ref", 0, 70],
+      ["desc", 70, 270],
+      ["qty", 270, 315],
+      ["price", 360, 405],
+      ["dto", 405, 480],
+      ["importe", 480, 520],
+      ["iva", 520, 560],
+    ],
+    first: /^\d{5,8}$/,
+    numero: /^NºDoc\.:/,
+    fecha: textOnLine(/^NºDoc\.:/, 380, 450),
+    base: colSum(/^Base Imposable/, 60, 130),
+    total: colSum(/^Base Imposable/, 440, 520),
+    // No cobran recargo de equivalencia (columna %RE a 0).
+    post(inv, lines) {
+      const re = nextLine(/^Base Imposable/, 300, 330)(lines);
+      if (re === 0) for (const l of inv.lineas) l.recargo_pct = 0;
+    },
+  },
+  {
+    name: "Bit Computer",
+    detect: has(/Bit Computer Servicios/i),
+    proveedor: "Bit Computer",
+    cols: [
+      ["ref", 0, 80],
+      ["desc", 80, 330],
+      ["qty", 330, 400],
+      ["price", 400, 460],
+      ["dto", 460, 500],
+      ["importe", 500, 600],
+    ],
+    first: /^\w{3,}$/,
+    iva: 21,
+    numero: nextText(/^Fecha Factura Cliente/, 90, 140),
+    fecha: nextText(/^Fecha Factura Cliente/, 20, 80),
+    base: nextLine(/^Base imponible/, 30, 80),
+    total: nextLine(/^Base imponible/, 490, 540),
+  },
+  {
+    name: "Boiron",
+    detect: has(/BOIRON SOCIEDAD IBERICA/i),
+    proveedor: "Boiron",
+    laboratorio: "Boiron",
+    cols: [
+      ["desc", 20, 290],
+      ["qty", 290, 330],
+      ["price", 330, 380],
+      ["dto", 380, 415],
+      ["importe", 415, 460],
+      ["iva", 460, 495],
+      ["re", 495, 540],
+    ],
+    cnInDesc: /C\.N\.\s*(\d{6}\.?\d)/,
+    numero: (lines) => lines.map((l) => l.text.match(/^(RI\d+) de /)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/^RI\d+ de (\S+)/)?.[1]).find(Boolean) ?? null,
+    base: inText(/Precio Total\s+([\d.,]+)/),
+    total: inText(/^TOTAL\s+([\d.,]+)/),
+    post(inv, lines) {
+      dtoBelow(380, 415, (l) => l.items.length >= 5 && l.items.some((it) => it.x > 290 && it.x < 330 && /^\d+$/.test(it.s)))(inv, lines);
+      for (const l of inv.lineas) l.descripcion = l.descripcion.replace(/\s*\(C\.N\.[^)]*\)/, "");
+    },
+  },
+  {
+    name: "Bon Preu",
+    detect: has(/BON PREU SAU/i),
+    proveedor: "Bon Preu",
+    cols: [
+      ["ref", 175, 210],
+      ["desc", 210, 410],
+      ["qty", 410, 450],
+      // El precio sale redondeado: el PVL se saca de importe / cantidad.
+      ["iva", 490, 520],
+      ["importe", 520, 600],
+    ],
+    first: /^\d+$/,
+    descCont: true,
+    skip: /^TOTAL TARGETA/,
+    numero: nextText(/^Núm\. intern factura/, 20, 110),
+    fecha: nextText(/^Núm\. intern factura/, 110, 200),
+    base: colSum(/^Descripció impost/, 400, 460),
+    total: (lines) => onLine(/^Total factura/, 500)(lines),
+    post(inv) {
+      for (const l of inv.lineas) l.descripcion = l.descripcion.replace(/^\/+/, "").replace(/\s*\/$/, "");
+    },
+  },
+  {
+    name: "Brill",
+    detect: has(/BRILL PHARMA/i),
+    proveedor: "Brill Pharma",
+    laboratorio: "Brill Pharma",
+    cols: [
+      ["code", 0, 70],
+      ["desc", 70, 235],
+      ["qty", 235, 275],
+      ["price", 275, 310],
+      ["dto", 310, 390],
+      ["iva", 430, 470],
+      ["re", 470, 505],
+      ["importe", 505, 560],
+    ],
+    first: /^\d{6,7}$/,
+    numero: textOnLine(/Nº Factura/, 310, 400),
+    fecha: textOnLine(/Nº Factura/, 460, 530),
+    base: (lines) => onLine(/^Subtotal/, 200, 260)(lines),
+    total: (lines) => onLine(/^TOTAL FACTURA/, 500)(lines),
+  },
+];
+
+export const SUPPLIER_PARSERS = CFGS.map(tableParser);
+export { textOnLine, despace };

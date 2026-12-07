@@ -417,7 +417,8 @@ export default function Home() {
         const ls = lines.filter((l) => l.docId === doc.id);
         const inv = doc.invoice;
         const sumNet = ls.reduce((s, l) => s + cost(l).base * l.qty, 0);
-        const diff = inv?.base_imponible_total != null ? sumNet - inv.base_imponible_total : null;
+        const extra = inv?.otros_cargos ?? 0;
+        const diff = inv?.base_imponible_total != null ? sumNet + extra - inv.base_imponible_total : null;
         // El transfer de algunos proveedores (Cofares) se calcula sobre el PVL y no sobre el neto: se deja algo de margen.
         // Cada línea redondea a céntimos: con muchas líneas la suma puede bailar unos céntimos.
         const tol = 0.1 + 0.005 * ls.length + (ls.some((l) => l.transfer) && inv?.base_imponible_total ? inv.base_imponible_total * 0.01 : 0);
@@ -431,7 +432,7 @@ export default function Home() {
               {diff != null && (
                 <div className={`text-sm ${Math.abs(diff) < tol ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
                   {Math.abs(diff) < tol
-                    ? `✓ Las líneas cuadran con la base imponible (${eur(inv!.base_imponible_total)} €)`
+                    ? `✓ Las líneas cuadran con la base imponible (${eur(inv!.base_imponible_total)} €${extra ? `, con ${eur(extra)} € de portes u otros cargos` : ""})`
                     : `⚠ Las líneas suman ${eur(sumNet)} € y la base imponible es ${eur(inv!.base_imponible_total)} €: revisa`}
                 </div>
               )}
