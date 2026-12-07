@@ -65,21 +65,53 @@ function preuAraOf(l: Line) {
   return l.target != null ? priceAt(cost(l).total, l.target) : l.preuAra;
 }
 
+type Issue = "price" | "low" | "new";
+
+/** Lo que pide atención en una línea (por orden de importancia). */
+function issueOf(l: Line): Issue | null {
+  if (!l.include || !l.desc.trim()) return null;
+  const pa = preuAraOf(l);
+  if (!pa) return "price";
+  const m = margin(pa, cost(l).total);
+  if (m != null && m < LOW_MARGIN) return "low";
+  if (!l.match) return "new";
+  return null;
+}
+const LOW_MARGIN = 20;
+
+const ISSUE_ROW: Record<Issue, string> = {
+  price: "bg-amber-50/70 dark:bg-amber-950/30 [&>td:first-child]:shadow-[inset_4px_0_0_#f59e0b]",
+  low: "bg-red-50/70 dark:bg-red-950/30 [&>td:first-child]:shadow-[inset_4px_0_0_#ef4444]",
+  new: "bg-blue-50/60 dark:bg-blue-950/30 [&>td:first-child]:shadow-[inset_4px_0_0_#3b82f6]",
+};
+
+const pill = "inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold";
+const PILL = {
+  ok: `${pill} border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300`,
+  warn: `${pill} border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300`,
+  bad: `${pill} border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300`,
+  info: `${pill} border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300`,
+  brand: `${pill} border-brand-100 bg-brand-50 text-brand-700 dark:border-brand-900 dark:bg-brand-950 dark:text-brand-300`,
+};
+
 function toNum(v: string): number | null {
   if (v.trim() === "") return null;
   const n = Number(v.replace(",", "."));
   return Number.isFinite(n) ? n : null;
 }
 
+const cardCls =
+  "rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_24px_-12px_rgba(229,0,126,0.14)] dark:border-slate-800 dark:bg-slate-900";
+
 const inputCls =
   "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-brand-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
 
-function NumInput({ value, onChange, w = "w-20", placeholder }: { value: number | null; onChange: (n: number | null) => void; w?: string; placeholder?: string }) {
+function NumInput({ value, onChange, w = "w-20", placeholder, highlight }: { value: number | null; onChange: (n: number | null) => void; w?: string; placeholder?: string; highlight?: boolean }) {
   const [text, setText] = useState<string | null>(null);
   return (
     <input
       inputMode="decimal"
-      className={`${w} ${inputCls} text-right tabular-nums placeholder:text-xs placeholder:text-amber-600 dark:placeholder:text-amber-400`}
+      className={`${w} ${inputCls} text-right tabular-nums placeholder:text-xs placeholder:text-amber-600 dark:placeholder:text-amber-400 ${highlight ? "!border-amber-500 !bg-amber-50 dark:!bg-amber-950" : ""}`}
       placeholder={placeholder}
       value={text ?? (value == null ? "" : String(Math.round(value * 10000) / 10000).replace(".", ","))}
       onChange={(e) => setText(e.target.value)}
@@ -91,7 +123,7 @@ function NumInput({ value, onChange, w = "w-20", placeholder }: { value: number 
   );
 }
 
-function Drop({ accept, multiple, onFiles, children }: { accept: string; multiple?: boolean; onFiles: (f: File[]) => void; children: React.ReactNode }) {
+function Drop({ accept, multiple, compact, onFiles, children }: { accept: string; multiple?: boolean; compact?: boolean; onFiles: (f: File[]) => void; children: React.ReactNode }) {
   const ref = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   return (
@@ -110,7 +142,7 @@ function Drop({ accept, multiple, onFiles, children }: { accept: string; multipl
         setOver(false);
         onFiles(Array.from(e.dataTransfer.files));
       }}
-      className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${over ? "border-brand-600 bg-brand-50 dark:bg-brand-950" : "border-slate-300 hover:border-brand-500 dark:border-slate-600"}`}
+      className={`cursor-pointer rounded-xl border-2 border-dashed transition ${compact ? "flex items-center gap-4 p-4" : "p-6 text-center"} ${over ? "border-brand-600 bg-brand-50 dark:bg-brand-950" : "border-slate-300 hover:border-brand-500 dark:border-slate-600"}`}
     >
       <input
         ref={ref}
@@ -155,6 +187,29 @@ export default function Home() {
   const [lines, setLines] = useState<Line[]>([]);
   const [bookError, setBookError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  /** Facturas plegadas. */
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const toggleDoc = (id: string) =>
+    setClosed((c) => {
+      const n = new Set(c);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  /** Salta a la siguiente línea con ese aviso (desplegando su factura). */
+  const jumpTo = (kind: Issue) => {
+    const todo = lines.filter((l) => issueOf(l) === kind);
+    if (!todo.length) return;
+    const y = window.scrollY + 120;
+    const pos = (l: Line) => document.getElementById(`l-${l.id}`)?.getBoundingClientRect().top ?? Infinity;
+    const next = todo.find((l) => !closed.has(l.docId) && pos(l) + window.scrollY > y) ?? todo[0];
+    if (closed.has(next.docId)) setClosed((c) => new Set([...c].filter((d) => d !== next.docId)));
+    setTimeout(() => {
+      const el = document.getElementById(`l-${next.id}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.querySelector<HTMLInputElement>("input:not([type=checkbox])")?.focus({ preventScroll: true });
+    }, 50);
+  };
 
   const loadExcel = useCallback(async (files: File[]) => {
     const f = files[0];
@@ -279,7 +334,13 @@ export default function Home() {
   };
 
   const included = lines.filter((l) => l.include && l.desc.trim());
-  const missingPrice = included.filter((l) => !preuAraOf(l)).length;
+  const totals = { price: 0, low: 0, new: 0 };
+  for (const l of included) {
+    const k = issueOf(l);
+    if (k) totals[k]++;
+  }
+  /** Listas = con precio y margen correcto (las nuevas cuentan como listas: solo es un aviso). */
+  const ready = included.length - totals.price - totals.low;
 
   function newRows() {
     const today = new Date();
@@ -341,7 +402,7 @@ export default function Home() {
 
   return (
     <main className="mx-auto max-w-[1500px] px-4 pb-32 pt-8">
-      <header className="mb-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <header className={`mb-6 overflow-hidden ${cardCls}`}>
         <div className="h-1.5 bg-gradient-to-r from-brand-500 via-brand-400 to-ink" />
         <div className="flex items-start gap-5 px-6 py-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -350,7 +411,7 @@ export default function Home() {
             <div className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-600 dark:text-brand-400">Farmacia Riera Blanca</div>
             <h1 className="text-2xl font-semibold tracking-tight text-ink dark:text-slate-100">Facturas → Preus i marges</h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Abre la hoja de precios y sube los PDFs de las facturas o albaranes. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa los datos, pon el precio y guarda las filas nuevas en la hoja.
+              Abre la hoja de precios y sube los PDFs. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa lo marcado en color, pon el precio y guarda las filas nuevas en la hoja.
             </p>
           </div>
           <div className="ml-auto shrink-0">
@@ -359,28 +420,32 @@ export default function Home() {
         </div>
       </header>
 
-      <section className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100"><span className="grid h-6 w-6 place-items-center rounded-full bg-brand-500 text-xs font-semibold text-white">1</span>Excel de precios</h2>
+      <section className={`grid items-stretch gap-4 ${book ? "md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]" : "md:grid-cols-2"}`}>
+        <div className={cardCls + " p-5"}>
+          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100">
+            <span className={`grid h-6 w-6 place-items-center rounded-full text-xs font-semibold text-white ${book ? "bg-emerald-600" : "bg-brand-500"}`}>{book ? "✓" : "1"}</span>
+            {book ? "Hoja de precios" : "Excel de precios"}
+          </h2>
           {book ? (
-            <div className="flex items-center justify-between gap-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm dark:bg-emerald-950">
-              <div>
-                <div className="font-medium">
+            <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm dark:border-emerald-900 dark:bg-emerald-950">
+              <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-emerald-200 bg-white dark:border-emerald-800 dark:bg-emerald-900">📗</div>
+              <div className="min-w-0">
+                <div className="truncate font-semibold text-emerald-900 dark:text-emerald-100">
                   {book.kind === "gsheet" ? (
-                    <a className="underline" href={`https://docs.google.com/spreadsheets/d/${book.id}/edit`} target="_blank" rel="noreferrer">
+                    <a className="hover:underline" href={`https://docs.google.com/spreadsheets/d/${book.id}/edit`} target="_blank" rel="noreferrer">
                       {book.name}
                     </a>
                   ) : (
                     book.name
                   )}
-                  {book.kind === "gsheet" && <span className="ml-2 text-xs font-normal text-slate-500">Google Drive</span>}
                 </div>
-                <div className="text-slate-600 dark:text-slate-400">
-                  {catalog.length.toLocaleString("es-ES")} productos · las filas nuevas irán a partir de la {book.last + 1}
+                <div className="text-xs text-emerald-800 dark:text-emerald-300">
+                  {book.kind === "gsheet" ? "Google Drive · " : ""}
+                  {catalog.length.toLocaleString("es-ES")} productos · filas nuevas desde la {book.last + 1}
                 </div>
               </div>
-              <button className="text-brand-700 underline dark:text-brand-400" onClick={() => setBook(null)}>
-                Cambiar
+              <button className="ml-auto text-sm text-brand-700 underline dark:text-brand-400" onClick={() => setBook(null)}>
+                cambiar
               </button>
             </div>
           ) : (
@@ -411,11 +476,16 @@ export default function Home() {
           {bookError && <p className="mt-2 text-sm text-red-600">{bookError}</p>}
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100"><span className="grid h-6 w-6 place-items-center rounded-full bg-brand-500 text-xs font-semibold text-white">2</span>Facturas y albaranes</h2>
-          <Drop accept="application/pdf" multiple onFiles={addInvoices}>
-            <div className="font-medium">Arrastra los PDFs</div>
-            <div className="text-sm text-slate-500">De cualquier proveedor (más de 60 con lector propio) · varios a la vez</div>
+        <div className={cardCls + " p-5"}>
+          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100">
+            <span className="grid h-6 w-6 place-items-center rounded-full bg-brand-500 text-xs font-semibold text-white">2</span>Facturas y albaranes
+          </h2>
+          <Drop accept="application/pdf" multiple onFiles={addInvoices} compact>
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-lg text-brand-600 dark:bg-brand-950">⇪</div>
+            <div className="text-left">
+              <div className="font-semibold text-ink dark:text-slate-100">Arrastra aquí los PDFs</div>
+              <div className="text-sm text-slate-500">De cualquier proveedor (más de 60 con lector propio) · varios a la vez</div>
+            </div>
           </Drop>
           <button className="mt-3 text-sm text-brand-700 underline dark:text-brand-400" onClick={addManualDoc}>
             + Añadir una factura a mano (en papel o escaneada)
@@ -434,36 +504,82 @@ export default function Home() {
         // El transfer de algunos proveedores (Cofares) se calcula sobre el PVL y no sobre el neto: se deja algo de margen.
         // Cada línea redondea a céntimos: con muchas líneas la suma puede bailar unos céntimos.
         const tol = 0.1 + 0.005 * ls.length + (ls.some((l) => l.transfer) && inv?.base_imponible_total ? inv.base_imponible_total * 0.01 : 0);
+        const isClosed = closed.has(doc.id);
+        const isAbono = /abono/i.test(inv?.notas?.split(":")[0] ?? "");
+        const isPromo = /Material promocional/i.test(inv?.notas ?? "");
+        const nIssue = { price: 0, low: 0, new: 0 };
+        for (const l of ls) {
+          const k = issueOf(l);
+          if (k) nIssue[k]++;
+        }
+        const allReady = doc.status === "ok" && ls.length > 0 && !nIssue.price && !nIssue.low && !nIssue.new && (diff == null || Math.abs(diff) < tol);
         return (
-          <section key={doc.id} className="mt-6 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-              <div className="font-medium">{inv ? `${inv.proveedor} · ${inv.tipo_documento} ${inv.numero ?? ""}` : doc.name}</div>
-              {inv?.fecha && <div className="text-sm text-slate-500">{inv.fecha}</div>}
-              {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">Leyendo {doc.name}…</div>}
-              {doc.status === "error" && <div className="text-sm text-red-600">{doc.error}</div>}
-              {diff != null && (
-                <div className={`text-sm ${Math.abs(diff) < tol ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}>
-                  {Math.abs(diff) < tol
-                    ? `✓ Las líneas cuadran con la base imponible (${eur(inv!.base_imponible_total)} €${extra ? `, con ${eur(extra)} € de portes u otros cargos` : ""})`
-                    : `⚠ Las líneas suman ${eur(sumNet)} € y la base imponible es ${eur(inv!.base_imponible_total)} €: revisa`}
+          <section key={doc.id} className={`mt-5 flex flex-col overflow-hidden ${cardCls}`}>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => toggleDoc(doc.id)}
+              onKeyDown={(e) => e.key === "Enter" && toggleDoc(doc.id)}
+              className="flex cursor-pointer select-none flex-wrap items-center gap-x-3 gap-y-1.5 px-5 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+            >
+              <span className={`text-slate-400 transition-transform ${isClosed ? "-rotate-90" : ""}`}>▾</span>
+              <div className="text-[15px] font-semibold text-ink dark:text-slate-100">{inv ? inv.proveedor : doc.name}</div>
+              {inv && (
+                <div className="text-sm text-slate-500">
+                  {isAbono ? "Abono" : inv.tipo_documento === "albaran" ? "Albarán" : "Factura"} {inv.numero ?? ""}
+                  {inv.fecha ? ` · ${inv.fecha.split("-").reverse().join("/")}` : ""}
                 </div>
               )}
-              <button className="ml-auto text-sm text-slate-500 hover:text-red-600" onClick={() => removeDoc(doc.id)}>
+              {doc.status === "loading" && <div className="animate-pulse text-sm text-slate-500">Leyendo {doc.name}…</div>}
+              {doc.status === "error" && <div className="text-sm text-red-600">{doc.error}</div>}
+              {isAbono && <span className={PILL.info}>↩ Abono</span>}
+              {isPromo && <span className={PILL.brand}>🎁 Material promocional</span>}
+              {diff != null &&
+                (Math.abs(diff) < tol ? (
+                  <span className={PILL.ok} title={extra ? `Con ${eur(extra)} € de portes u otros cargos` : undefined}>
+                    ✓ Cuadra con la base · {eur(inv!.base_imponible_total)} €
+                  </span>
+                ) : (
+                  <span className={PILL.bad}>
+                    ⚠ No cuadra: líneas {eur(sumNet + extra)} € · base {eur(inv!.base_imponible_total)} €
+                  </span>
+                ))}
+              {nIssue.price > 0 && <span className={PILL.warn}>{nIssue.price} sin precio</span>}
+              {nIssue.low > 0 && <span className={PILL.bad}>{nIssue.low} margen bajo</span>}
+              {nIssue.new > 0 && <span className={PILL.info}>{nIssue.new} {nIssue.new === 1 ? "producto nuevo" : "productos nuevos"}</span>}
+              {allReady && <span className={PILL.brand}>Todo listo</span>}
+              <span className="ml-auto text-xs text-slate-500">
+                {ls.length} {ls.length === 1 ? "línea" : "líneas"}
+              </span>
+              <button
+                className="text-sm text-slate-500 hover:text-red-600"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeDoc(doc.id);
+                }}
+              >
                 Quitar
               </button>
             </div>
-            {inv?.notas && <p className="px-5 pt-3 text-sm text-amber-700 dark:text-amber-400">Nota: {inv.notas}</p>}
-            {doc.status !== "loading" && (
+            {!isClosed && inv?.notas && <p className="mx-5 mb-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-200">{inv.notas}</p>}
+            {!isClosed && doc.status !== "loading" && (
               <div className={`px-5 ${ls.length ? "order-last pb-3" : "py-3"}`}>
                 <button className="text-sm text-brand-700 underline dark:text-brand-400" onClick={() => addManualLine(doc.id)}>
                   + Añadir línea
                 </button>
               </div>
             )}
-            {ls.length > 0 && (
+            {!isClosed && ls.length > 0 && (nIssue.price || nIssue.low || nIssue.new) > 0 && (
+              <div className="flex flex-wrap gap-4 px-5 pb-2 text-xs text-slate-500">
+                <span><i className="mr-1.5 inline-block h-3 w-1 rounded-sm bg-amber-500 align-[-2px]" />Falta «preu ara»</span>
+                <span><i className="mr-1.5 inline-block h-3 w-1 rounded-sm bg-red-500 align-[-2px]" />Margen por debajo del {LOW_MARGIN} %</span>
+                <span><i className="mr-1.5 inline-block h-3 w-1 rounded-sm bg-blue-500 align-[-2px]" />No está en la hoja</span>
+              </div>
+            )}
+            {!isClosed && ls.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
+                  <thead className="border-y border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-800/40">
                     <tr className="[&>th]:px-2 [&>th]:py-2">
                       <th></th>
                       <th>CN</th>
@@ -490,9 +606,14 @@ export default function Home() {
                       const m = margin(pa, c.total);
                       const prevPvl = l.match?.item.pvl;
                       const pvlChanged = prevPvl != null && l.pvl > 0 && Math.abs(prevPvl - l.pvl) > 0.01;
+                      const issue = issueOf(l);
                       return (
-                        <tr key={l.id} className={`border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${l.include ? "" : "opacity-40"}`}>
-                          <td className="pt-3">
+                        <tr
+                          key={l.id}
+                          id={`l-${l.id}`}
+                          className={`scroll-mt-24 border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${issue ? ISSUE_ROW[issue] : ""} ${l.include ? "" : "opacity-40"}`}
+                        >
+                          <td className="pt-3 !pl-3">
                             <input type="checkbox" checked={l.include} onChange={(e) => update(l.id, { include: e.target.checked })} title="Incluir en el Excel" />
                           </td>
                           <td>
@@ -503,14 +624,25 @@ export default function Home() {
                           </td>
                           <td>
                             <input className={`w-full ${inputCls}`} value={l.desc} onChange={(e) => update(l.id, { desc: e.target.value })} onBlur={() => rematch(l.id)} placeholder="Descripción del producto" />
-                            {l.match && (
+                            {(l.match || issue) && (
                               <div className="mt-1 text-xs text-slate-500">
-                                fila {l.match.item.row}: {l.match.item.desc}
+                                {l.match && (
+                                  <>
+                                    fila {l.match.item.row}: {l.match.item.desc}
+                                  </>
+                                )}
                                 {pvlChanged && (
                                   <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">
                                     · PVL antes {eur(prevPvl)} → ahora {eur(l.pvl)}
                                   </span>
                                 )}
+                                {issue === "price" && <span className="font-semibold text-amber-700 dark:text-amber-400">{l.match ? " · " : ""}falta el precio de venta</span>}
+                                {issue === "low" && (
+                                  <span className="font-semibold text-red-700 dark:text-red-400">
+                                    {l.match ? " · " : ""}margen {m?.toFixed(1).replace(".", ",")} %, por debajo del {LOW_MARGIN} %
+                                  </span>
+                                )}
+                                {!l.match && l.include && <span className="font-semibold text-blue-700 dark:text-blue-400">{issue === "price" || issue === "low" ? " · " : ""}no está en la hoja: se añadirá como fila nueva</span>}
                               </div>
                             )}
                           </td>
@@ -553,12 +685,22 @@ export default function Home() {
                             <NumInput w="w-36" placeholder="Falta base de datos" value={l.preuAbans} onChange={(v) => update(l.id, { preuAbans: v })} />
                           </td>
                           <td className="text-right">
-                            <NumInput value={pa} onChange={(v) => update(l.id, { preuAra: v, target: null })} />
+                            <NumInput value={pa} placeholder={issue === "price" ? "poner" : undefined} highlight={issue === "price"} onChange={(v) => update(l.id, { preuAra: v, target: null })} />
                           </td>
-                          <td
-                            className={`pt-3 text-right font-medium tabular-nums ${m == null ? "" : m < 20 ? "text-red-600" : m < 30 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}
-                          >
-                            {m == null ? "–" : `${m.toFixed(1)}%`}
+                          <td className="pt-2.5 text-right">
+                            <span
+                              className={`inline-block min-w-14 rounded-md px-1.5 py-0.5 text-center text-xs font-bold tabular-nums ${
+                                m == null
+                                  ? "text-slate-400"
+                                  : m < LOW_MARGIN
+                                    ? "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-300"
+                                    : m < 30
+                                      ? "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                                      : "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                              }`}
+                            >
+                              {m == null ? "–" : `${m.toFixed(1).replace(".", ",")}%`}
+                            </span>
                           </td>
                           <td>
                             <div className="flex gap-1">
@@ -593,19 +735,44 @@ export default function Home() {
       })}
 
       {lines.length > 0 && (
-        <div className="fixed inset-x-0 bottom-0 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
-          <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-4 px-4 py-3">
-            <div className="text-sm">
-              <b>{included.length}</b> filas para añadir
-              {missingPrice > 0 && <span className="ml-2 text-amber-700 dark:text-amber-400">· {missingPrice} sin «preu ara»</span>}
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 shadow-[0_-8px_24px_-16px_rgba(0,0,0,0.25)] backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+          <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
+            <div className="flex items-center gap-3 text-sm">
+              <div className="h-2 w-40 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-brand-400 transition-all" style={{ width: `${included.length ? (ready / included.length) * 100 : 0}%` }} />
+              </div>
+              <span>
+                <b>{ready}</b> de {included.length} líneas listas
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {totals.price > 0 && (
+                <button className={`${PILL.warn} hover:brightness-95`} onClick={() => jumpTo("price")} title="Ir a la siguiente">
+                  {totals.price} sin precio →
+                </button>
+              )}
+              {totals.low > 0 && (
+                <button className={`${PILL.bad} hover:brightness-95`} onClick={() => jumpTo("low")} title="Ir a la siguiente">
+                  {totals.low} margen bajo →
+                </button>
+              )}
+              {totals.new > 0 && (
+                <button className={`${PILL.info} hover:brightness-95`} onClick={() => jumpTo("new")} title="Ir al siguiente">
+                  {totals.new} {totals.new === 1 ? "producto nuevo" : "productos nuevos"} →
+                </button>
+              )}
             </div>
             {busy && book && <span className="animate-pulse text-sm text-slate-500">{busy}</span>}
             <button
               disabled={!book || included.length === 0 || !!busy}
               onClick={save}
-              className="ml-auto rounded-lg bg-brand-600 px-4 py-2 font-medium text-white shadow-sm hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
+              className="ml-auto rounded-xl bg-brand-600 px-5 py-2.5 font-bold text-white shadow-[0_4px_14px_-6px_rgba(229,0,126,0.6)] hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
             >
-              {!book ? "Abre primero el Excel de precios" : book.kind === "gsheet" ? "Guardar en Google Drive" : "Descargar Excel actualizado"}
+              {!book
+                ? "Abre primero el Excel de precios"
+                : book.kind === "gsheet"
+                  ? `Guardar ${included.length} ${included.length === 1 ? "fila" : "filas"} en Google Drive`
+                  : "Descargar Excel actualizado"}
             </button>
           </div>
         </div>
