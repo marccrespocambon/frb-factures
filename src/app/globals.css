@@ -9,6 +9,19 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
+  /* Colores de Farmacia Riera Blanca (logo): magenta y gris. */
+  --color-brand-50: #fdeef6;
+  --color-brand-100: #fbd5ea;
+  --color-brand-200: #f7aad4;
+  --color-brand-300: #f07bbb;
+  --color-brand-400: #ea3f9c;
+  --color-brand-500: #e5007e;
+  --color-brand-600: #cc0070;
+  --color-brand-700: #a8005d;
+  --color-brand-800: #86004a;
+  --color-brand-900: #66003a;
+  --color-brand-950: #3d0023;
+  --color-ink: #555555;
 }
 
 @media (prefers-color-scheme: dark) {

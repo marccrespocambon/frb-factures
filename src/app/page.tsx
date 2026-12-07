@@ -71,7 +71,7 @@ function toNum(v: string): number | null {
 }
 
 const inputCls =
-  "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-teal-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
+  "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-brand-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
 
 function NumInput({ value, onChange, w = "w-20", placeholder }: { value: number | null; onChange: (n: number | null) => void; w?: string; placeholder?: string }) {
   const [text, setText] = useState<string | null>(null);
@@ -109,7 +109,7 @@ function Drop({ accept, multiple, onFiles, children }: { accept: string; multipl
         setOver(false);
         onFiles(Array.from(e.dataTransfer.files));
       }}
-      className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${over ? "border-teal-600 bg-teal-50 dark:bg-teal-950" : "border-slate-300 hover:border-teal-500 dark:border-slate-600"}`}
+      className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${over ? "border-brand-600 bg-brand-50 dark:bg-brand-950" : "border-slate-300 hover:border-brand-500 dark:border-slate-600"}`}
     >
       <input
         ref={ref}
@@ -340,16 +340,24 @@ export default function Home() {
 
   return (
     <main className="mx-auto max-w-[1500px] px-4 pb-32 pt-8">
-      <header className="mb-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Facturas → Preus i marges</h1>
-        <p className="mt-1 text-slate-600 dark:text-slate-400">
-          Abre la hoja de precios y sube los PDFs de las facturas o albaranes. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa los datos, pon el precio y guarda las filas nuevas en la hoja.
-        </p>
+      <header className="mb-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="h-1.5 bg-gradient-to-r from-brand-500 via-brand-400 to-ink" />
+        <div className="flex items-center gap-5 px-6 py-5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo-rb.png" alt="Farmacia Riera Blanca" className="h-16 w-auto shrink-0" />
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-600 dark:text-brand-400">Farmacia Riera Blanca</div>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink dark:text-slate-100">Facturas → Preus i marges</h1>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              Abre la hoja de precios y sube los PDFs de las facturas o albaranes. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa los datos, pon el precio y guarda las filas nuevas en la hoja.
+            </p>
+          </div>
+        </div>
       </header>
 
       <section className="grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 font-medium">1 · Excel de precios</h2>
+          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100"><span className="grid h-6 w-6 place-items-center rounded-full bg-brand-500 text-xs font-semibold text-white">1</span>Excel de precios</h2>
           {book ? (
             <div className="flex items-center justify-between gap-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm dark:bg-emerald-950">
               <div>
@@ -367,7 +375,7 @@ export default function Home() {
                   {catalog.length.toLocaleString("es-ES")} productos · las filas nuevas irán a partir de la {book.last + 1}
                 </div>
               </div>
-              <button className="text-teal-700 underline dark:text-teal-400" onClick={() => setBook(null)}>
+              <button className="text-brand-700 underline dark:text-brand-400" onClick={() => setBook(null)}>
                 Cambiar
               </button>
             </div>
@@ -378,12 +386,12 @@ export default function Home() {
                   <button
                     disabled={!!busy}
                     onClick={() => openDrive(false)}
-                    className="rounded-lg bg-teal-700 px-4 py-2 font-medium text-white hover:bg-teal-800 disabled:opacity-40"
+                    className="rounded-lg bg-brand-600 px-4 py-2 font-medium text-white shadow-sm hover:bg-brand-700 disabled:opacity-40"
                   >
                     {remembered ? `Abrir «${remembered.name}» de Google Drive` : "Abrir desde Google Drive"}
                   </button>
                   {remembered && (
-                    <button disabled={!!busy} className="text-sm text-teal-700 underline dark:text-teal-400" onClick={() => openDrive(true)}>
+                    <button disabled={!!busy} className="text-sm text-brand-700 underline dark:text-brand-400" onClick={() => openDrive(true)}>
                       Elegir otra hoja
                     </button>
                   )}
@@ -400,12 +408,12 @@ export default function Home() {
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 font-medium">2 · Facturas y albaranes</h2>
+          <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100"><span className="grid h-6 w-6 place-items-center rounded-full bg-brand-500 text-xs font-semibold text-white">2</span>Facturas y albaranes</h2>
           <Drop accept="application/pdf" multiple onFiles={addInvoices}>
             <div className="font-medium">Arrastra los PDFs</div>
             <div className="text-sm text-slate-500">De cualquier proveedor (más de 60 con lector propio) · varios a la vez</div>
           </Drop>
-          <button className="mt-3 text-sm text-teal-700 underline dark:text-teal-400" onClick={addManualDoc}>
+          <button className="mt-3 text-sm text-brand-700 underline dark:text-brand-400" onClick={addManualDoc}>
             + Añadir una factura a mano (en papel o escaneada)
           </button>
         </div>
@@ -443,7 +451,7 @@ export default function Home() {
             {inv?.notas && <p className="px-5 pt-3 text-sm text-amber-700 dark:text-amber-400">Nota: {inv.notas}</p>}
             {doc.status !== "loading" && (
               <div className={`px-5 ${ls.length ? "order-last pb-3" : "py-3"}`}>
-                <button className="text-sm text-teal-700 underline dark:text-teal-400" onClick={() => addManualLine(doc.id)}>
+                <button className="text-sm text-brand-700 underline dark:text-brand-400" onClick={() => addManualLine(doc.id)}>
                   + Añadir línea
                 </button>
               </div>
@@ -558,7 +566,7 @@ export default function Home() {
                                     key={pct}
                                     title={`Poner precio para un ${pct}% de margen`}
                                     onClick={() => update(l.id, { target: pct })}
-                                    className={`whitespace-nowrap rounded-md border px-1.5 py-1 text-xs tabular-nums hover:border-teal-600 hover:text-teal-700 ${on ? "border-teal-600 bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200" : "border-slate-200 dark:border-slate-700"}`}
+                                    className={`whitespace-nowrap rounded-md border px-1.5 py-1 text-xs tabular-nums hover:border-brand-600 hover:text-brand-700 ${on ? "border-brand-600 bg-brand-50 text-brand-800 dark:bg-brand-950 dark:text-brand-200" : "border-slate-200 dark:border-slate-700"}`}
                                   >
                                     <span className="text-slate-400">{pct}%</span> {eur(p)}
                                   </button>
@@ -591,7 +599,7 @@ export default function Home() {
             <button
               disabled={!book || included.length === 0 || !!busy}
               onClick={save}
-              className="ml-auto rounded-lg bg-teal-700 px-4 py-2 font-medium text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40"
+              className="ml-auto rounded-lg bg-brand-600 px-4 py-2 font-medium text-white shadow-sm hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {!book ? "Abre primero el Excel de precios" : book.kind === "gsheet" ? "Guardar en Google Drive" : "Descargar Excel actualizado"}
             </button>
