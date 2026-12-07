@@ -74,6 +74,51 @@ const dtoBelow = (x0: number, x1: number, isRow: (l: Line) => boolean) => (inv: 
   }
 };
 
+/** IVA por código «(1)», «(2)»… de la tabla de impuestos (código en franja cx, % en franja px). */
+const ivaByCode = (cx: [number, number], px: [number, number], isRow: (l: Line) => boolean) => (inv: Invoice, lines: Line[]) => {
+  const inB = (it: { x: number; x2: number }, [a, b]: [number, number]) => (it.x + it.x2) / 2 >= a && (it.x + it.x2) / 2 < b;
+  const map = new Map<string, number>();
+  for (const l of lines) {
+    if (isRow(l)) continue;
+    const c = l.items.find((it) => /^\(\d\)$/.test(it.s));
+    const p = l.items.find((it) => inB(it, px) && num(it.s) != null);
+    if (c && p) map.set(c.s, num(p.s)!);
+  }
+  let i = -1;
+  for (const l of lines) {
+    if (!isRow(l)) continue;
+    i++;
+    const c = l.items.find((it) => inB(it, cx) && /^\(\d\)$/.test(it.s));
+    if (c && inv.lineas[i] && map.has(c.s)) inv.lineas[i].iva_pct = map.get(c.s)!;
+  }
+};
+
+/** Descuento global al pie (rappel…): importes negativos entre dos marcas, como % de la suma de líneas. */
+const globalDto = (from: RegExp, to: RegExp, x0: number) => (inv: Invoice, lines: Line[]) => {
+  const i = lines.findLastIndex((l) => from.test(l.text));
+  if (i < 0) return;
+  const sum = inv.lineas.reduce((a, l) => a + (l.importe_neto ?? 0), 0);
+  let eur = 0;
+  for (const l of lines.slice(i + 1)) {
+    if (to.test(l.text)) break;
+    const it = l.items.find((it) => it.x >= x0 && /^-\s?[\d.,]+$|^[\d.,]+-$/.test(it.s));
+    if (it) eur += Math.abs(num(it.s)!);
+  }
+  if (!eur || !sum) return;
+  const pct = Math.round((eur / sum) * 10000) / 100;
+  for (const l of inv.lineas) {
+    if (l.descuento_pct_1) l.descuento_pct_2 = pct;
+    else l.descuento_pct_1 = pct;
+    l.importe_neto = null;
+  }
+};
+
+/** Suma el número de todas las líneas con esa etiqueta (PDF con varias facturas). */
+const sumAll = (lines: Line[], re: RegExp, x0: number) => {
+  const v = lines.filter((l) => re.test(l.text)).map((l) => num(l.items.find((it) => it.x >= x0 && num(it.s) != null)?.s));
+  return v.length ? Math.round(v.reduce((a: number, b) => a + (b ?? 0), 0) * 100) / 100 : null;
+};
+
 /** Suma los importes (franja x) de las líneas entre dos marcas: portes, costes logísticos… */
 const otherCharges = (from: RegExp, to: RegExp, x0: number, x1: number) => (inv: Invoice, lines: Line[]) => {
   const i = lines.findIndex((l) => from.test(l.text));
@@ -103,6 +148,13 @@ function despace(lines: Line[]): Line[] {
     return { ...l, items, text: items.map((i) => i.s).join(" ") };
   });
 }
+
+/** Decimales con punto («2.471» = 2,471 €): se pasan a coma para no leerlos como miles. */
+const dotDecimals = (lines: Line[]): Line[] =>
+  lines.map((l) => {
+    const items = l.items.map((it) => ({ ...it, s: it.s.replace(/^(-?\d+)\.(\d+)$/, "$1,$2") }));
+    return { ...l, items, text: items.map((i) => i.s).join(" ") };
+  });
 
 const CFGS: TableCfg[] = [
   {
@@ -478,6 +530,167 @@ const CFGS: TableCfg[] = [
     fecha: textOnLine(/Nº Factura/, 460, 530),
     base: (lines) => onLine(/^Subtotal/, 200, 260)(lines),
     total: (lines) => onLine(/^TOTAL FACTURA/, 500)(lines),
+  },
+  {
+    name: "Cantabria Labs",
+    detect: has(/Industrial Farmacéutica Cantabria/i),
+    proveedor: "Cantabria Labs",
+    laboratorio: "Cantabria Labs",
+    cols: [
+      ["code", 0, 80],
+      ["desc", 80, 330],
+      ["qty", 330, 360],
+      ["price", 360, 410],
+      ["bruto", 410, 465],
+      ["dto", 465, 520],
+      ["importe", 520, 565],
+    ],
+    first: /^\d[\w.]{4,}$/,
+    numero: nextText(/^(FACTURA|ABONO) Nº/, 20, 100),
+    fecha: nextText(/^(FACTURA|ABONO) Nº/, 170, 240),
+    base: colSum(/^TOTAL BRUTO/, 210, 260),
+    total: (lines) => onLine(/EUR$/, 500)(lines),
+    post: ivaByCode([560, 600], [280, 320], (l) => /^\d[\w.]{4,}$/.test(l.items[0]?.s ?? "") && l.items.some((it) => it.x > 560 && /^\(\d\)$/.test(it.s))),
+  },
+  {
+    name: "Carbó Vital",
+    detect: has(/CARBÓ VITAL S\.L/i),
+    proveedor: "Carbó Vital",
+    cols: [
+      ["ref", 0, 50],
+      ["desc", 50, 270],
+      ["qty", 270, 310],
+      ["free", 310, 350],
+      ["price", 350, 390],
+      ["dto", 390, 430],
+      ["iva", 470, 505],
+      ["importe", 505, 570],
+    ],
+    refIsCN: true,
+    numero: (lines) => onLine(/^Factura:/, 470, 520, "first")(lines)?.toString().padStart(8, "0") ?? null,
+    fecha: textOnLine(/^Fecha:/, 470, 540),
+    base: colSum(/^Total Bruto/, 170, 230),
+    total: colSum(/^Total Bruto/, 480, 520),
+  },
+  {
+    name: "Caudalie",
+    detect: has(/CAUDALIE SPAIN/i),
+    proveedor: "Caudalie",
+    laboratorio: "Caudalie",
+    cols: [
+      ["ref", 0, 75],
+      ["desc", 75, 300],
+      ["qty", 300, 335],
+      ["price", 335, 370],
+      ["dto", 370, 410],
+      ["importe", 455, 485],
+      ["iva", 485, 520],
+      ["re", 520, 570],
+    ],
+    first: /^[A-Z0-9]{3,8}$/,
+    numero: nextText(/^Factura n°/, 30, 100),
+    fecha: nextText(/^Factura n°/, 110, 160),
+    base: colSum(/^Base IVA/, 40, 110),
+    total: nextLine(/Importe total$/, 520, 580),
+  },
+  {
+    name: "Dermofarm",
+    detect: has(/DERMOFARM, S\.A/i),
+    proveedor: "Dermofarm",
+    laboratorio: "Dermofarm",
+    cols: [
+      ["code", 75, 115],
+      ["ref", 115, 160],
+      ["desc", 160, 380],
+      ["price", 380, 415],
+      ["iva", 415, 445],
+      ["dto", 445, 475],
+      ["qty", 475, 520],
+      ["importe", 520, 580],
+    ],
+    first: /^\d{8,14}$/,
+    numero: textOnLine(/^Nº:/, 40, 120),
+    fecha: textOnLine(/^Fecha:/, 40, 110),
+    base: (lines) => onLine(/^Importe total:/, 500)(lines),
+    total: (lines) => onLine(/Total impuestos incluidos/, 500)(lines),
+    post(inv, lines) {
+      const re = lines.find((l) => /^RGO\.E/.test(l.text))?.items[1]?.s;
+      if (re && inv.lineas.length === 1) inv.lineas[0].recargo_pct = num(re);
+    },
+  },
+  {
+    name: "Disfaro",
+    detect: has(/D\s?I\s?S\s?F\s?A\s?R\s?O\s?,\s?S\s?\.\s?L|disfaro\.com/i),
+    proveedor: "Disfaro",
+    cols: [
+      ["desc", 150, 420],
+      ["qty", 110, 150],
+      ["price", 420, 470],
+      ["iva", 470, 500],
+      ["importe", 520, 580],
+    ],
+    skip: /^REVISTA/,
+    numero: (lines) => lines.map((l) => l.text.match(/FACTURA NÚM\s+(F\s?\/\s?\d+)/)?.[1]).find(Boolean)?.replace(/\s/g, "") ?? null,
+    fecha: textOnLine(/^FACTURA NÚM/, 210, 280),
+    base: (lines) => onLine(/^Suma Línies/, 500)(lines),
+    total: nextLine(/TOTAL FACTURA$/, 500, 580),
+  },
+  {
+    name: "Elim Home",
+    detect: has(/ELIM MINI S\.L/i),
+    proveedor: "Elim Home",
+    prep: dotDecimals,
+    cols: [
+      ["ref", 0, 110],
+      ["desc", 110, 345],
+      ["qty", 345, 370],
+      ["price", 370, 410],
+      ["dto", 410, 440],
+      ["iva", 440, 470],
+      ["importe", 525, 580],
+    ],
+    first: /^\d{8,14}$/,
+    numero: (lines) => lines.map((l) => l.text.match(/Documento:\s*(\S+)/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/Fecha:\s*(\S+)/)?.[1]).find(Boolean) ?? null,
+    base: nextLine(/^Base Imponible/, 30, 110),
+    total: (lines) => onLine(/^Total:/, 450)(lines),
+  },
+  {
+    name: "Esteve",
+    detect: has(/Esteve Pharmaceuticals/i),
+    proveedor: "Esteve",
+    laboratorio: "Esteve",
+    cols: [
+      ["ref", 0, 105],
+      ["desc", 105, 255],
+      ["code", 255, 300],
+      ["qty", 300, 360],
+      ["iva", 360, 400],
+      ["price", 430, 490],
+      ["importe", 490, 560],
+    ],
+    first: /^\d{13}$/,
+    descCont: true,
+    numero: (lines) => lines.map((l) => l.text.match(/FACTURA:\s*(\d+)/)?.[1]).find(Boolean) ?? null,
+    fecha: textOnLine(/FACTURA:/, 330, 400),
+    // Un PDF puede traer varias facturas seguidas: se suman y el rappel se reparte en cada una.
+    base: (lines) => sumAll(lines, /TOTAL NETO/, 470),
+    total: (lines) => sumAll(lines, /IMPORTE TOTAL/, 470),
+    post(inv, lines) {
+      const nums = [...new Set(lines.map((l) => l.text.match(/FACTURA:\s*(\d+)/)?.[1]).filter(Boolean))];
+      if (nums.length > 1) inv.numero = nums.join(" + ");
+      const isRow = (l: Line) => /^\d{13}$/.test(l.items[0]?.s ?? "") && /\d\s*UN\b/.test(l.text);
+      let i = -1;
+      let sec: number[] = [];
+      for (const l of lines) {
+        if (isRow(l)) sec.push(++i);
+        if (/SUMA IMPORTES/.test(l.text)) {
+          const part = { ...inv, lineas: sec.map((k) => inv.lineas[k]).filter(Boolean) };
+          globalDto(/SUMA IMPORTES/, /TOTAL NETO/, 470)(part, lines.slice(0, lines.indexOf(l) + 4));
+          sec = [];
+        }
+      }
+    },
   },
 ];
 

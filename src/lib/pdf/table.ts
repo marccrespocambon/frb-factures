@@ -84,6 +84,7 @@ export function tableParser(cfg: TableCfg) {
       // Línea solo con descripción justo encima de una fila que no la trae (descripción en dos líneas
       // con los números centrados entre ellas).
       let loose: { page: number; y: number; desc: string } | null = null;
+      let abono = false;
       for (const l of lines) {
         const f: Partial<Record<Field, string[]>> = {};
         for (const it of l.items) {
@@ -121,6 +122,11 @@ export function tableParser(cfg: TableCfg) {
         loose = null;
         if (cfg.skip?.test(desc)) continue;
         qty ??= 0;
+        // Abonos: cantidades e importes en negativo → se leen en positivo y se avisa.
+        if (qty < 0) {
+          qty = -qty;
+          abono = true;
+        }
         const gift = free > 0 ? free : 0;
         if (gift && !cfg.qtyIncludesFree) qty += gift;
         if (qty <= 0) continue;
@@ -139,11 +145,11 @@ export function tableParser(cfg: TableCfg) {
           descripcion: desc.slice(0, 160),
           cantidad: qty,
           precio_unitario: price,
-          importe_bruto: gift ? null : bruto,
+          importe_bruto: gift || bruto == null ? null : abono ? Math.abs(bruto) : bruto,
           descuento_pct_1: null,
           descuento_pct_2: null,
           descuento_importe: null,
-          importe_neto: importe,
+          importe_neto: importe == null ? null : abono ? Math.abs(importe) : importe,
           iva_pct: ivaLetter ?? (ivaS ? num(ivaS) : null) ?? cfg.iva ?? null,
           recargo_pct: n("re")[0] ?? null,
         };
@@ -193,6 +199,11 @@ export function tableParser(cfg: TableCfg) {
         total_factura: amount(lines, text, cfg.total),
         notas: null,
       };
+      if (abono) {
+        if (inv.base_imponible_total != null) inv.base_imponible_total = Math.abs(inv.base_imponible_total);
+        if (inv.total_factura != null) inv.total_factura = Math.abs(inv.total_factura);
+        inv.notas = "Abono: en el PDF las cantidades e importes van en negativo.";
+      }
       cfg.post?.(inv, lines, text);
       return inv;
     },
