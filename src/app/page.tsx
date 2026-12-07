@@ -7,6 +7,7 @@ import { cost, eur, fixRe, margin, normalizeLine, priceForMargin, RE_BY_IVA } fr
 import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
+import { findByName, loadNames, type NameIndex } from "@/lib/names";
 import { loadFarmatic, parseFarmatic, saveFarmatic, type Farmatic } from "@/lib/farmatic";
 import InstallButton from "@/components/InstallButton";
 import SavedPreview, { type Saved } from "@/components/SavedPreview";
@@ -38,17 +39,31 @@ type Line = {
   target: number | null;
   lab: string;
   match: Match;
+  /** El CN no venía en la factura: se ha buscado por el nombre (nombre oficial encontrado). */
+  cnGuess: string | null;
 };
 
 let seq = 0;
 const uid = () => `${Date.now().toString(36)}-${seq++}`;
 
-function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string | null, farm: Farmatic | null) {
-  const m = findMatch(cat, cn || null, desc);
-  const code = cn || m?.item.cn || "";
+function prefill(cat: CatalogRow[], cn: string, desc: string, labDefault: string | null, farm: Farmatic | null, names: NameIndex | null) {
+  let m = findMatch(cat, cn || null, desc);
+  let code = cn || m?.item.cn || "";
+  let cnGuess: string | null = null;
+  // Sin CN en la factura ni en la hoja: se busca por el nombre en la lista de medicamentos (CIMA).
+  if (!code && names?.length) {
+    const g = findByName(names, desc);
+    if (g) {
+      code = g.cn;
+      cnGuess = g.name;
+      const byCn = findMatch(cat, g.cn, "");
+      if (byCn?.by === "cn") m = byCn;
+    }
+  }
   return {
     match: m,
     cn: code,
+    cnGuess,
     // «Preu abans» = el PVP que tiene ahora en Farmatic (almacén subido).
     preuAbans: (code && farm?.pvp[code]) || null,
     lab: m?.item.lab ?? labDefault ?? "",
@@ -221,7 +236,25 @@ export default function Home() {
     preloadGoogle();
   }, []);
   const [catalog, setCatalog] = useState<CatalogRow[]>([]);
+  const catalogRef = useRef<CatalogRow[]>([]);
+  catalogRef.current = catalog;
   const [farmatic, setFarmatic] = useState<Farmatic | null>(null);
+  const [names, setNames] = useState<NameIndex | null>(null);
+  const namesRef = useRef<NameIndex | null>(null);
+  useEffect(() => {
+    loadNames().then((idx) => {
+      namesRef.current = idx;
+      setNames(idx);
+      // Líneas que ya estaban sin CN: se buscan ahora por el nombre.
+      setLines((ls) =>
+        ls.map((l) => {
+          if (l.cn) return l;
+          const p = prefill(catalogRef.current, "", l.desc, l.lab || null, farmRef.current, idx);
+          return p.cn ? { ...l, ...p, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab } : l;
+        }),
+      );
+    });
+  }, []);
   const [farmError, setFarmError] = useState<string | null>(null);
   useEffect(() => setFarmatic(loadFarmatic()), []);
   /** Almacén de Farmatic: se guarda en el navegador y rellena el «preu abans» de las líneas que no lo tienen. */
@@ -299,7 +332,7 @@ export default function Home() {
     setCatalog(cat);
     setLines((prev) =>
       prev.map((l) => {
-        const p = prefill(cat, l.cn, l.desc, l.lab || null, farmRef.current);
+        const p = prefill(cat, l.cn, l.desc, l.lab || null, farmRef.current, namesRef.current);
         return { ...l, ...p, preuAbans: l.preuAbans ?? p.preuAbans };
       }),
     );
@@ -412,7 +445,7 @@ export default function Home() {
                   transfer: l.transfer ?? false,
                   preuAra: null,
                   target: DEFAULT_MARGIN,
-                  ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor, farmatic),
+                  ...prefill(catalog, cn, l.descripcion, inv.laboratorio ?? inv.proveedor, farmatic, names),
                 } satisfies Line;
               }),
             ]);
@@ -422,7 +455,7 @@ export default function Home() {
         }),
       );
     },
-    [catalog, farmatic],
+    [catalog, farmatic, names],
   );
 
   const update = (id: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
@@ -430,7 +463,7 @@ export default function Home() {
   const addManualLine = (docId: string) =>
     setLines((ls) => [
       ...ls,
-      { id: uid(), docId, include: true, cn: "", desc: "", qty: 1, pvl: 0, dto1: 0, dto2: 0, iva: 21, re: 5.2, transfer: false, preuAbans: null, preuAra: null, target: DEFAULT_MARGIN, lab: "", match: null },
+      { id: uid(), docId, include: true, cn: "", desc: "", qty: 1, pvl: 0, dto1: 0, dto2: 0, iva: 21, re: 5.2, transfer: false, preuAbans: null, preuAra: null, target: DEFAULT_MARGIN, lab: "", match: null, cnGuess: null },
     ]);
   const addManualDoc = () => {
     const id = uid();
@@ -442,10 +475,12 @@ export default function Home() {
     setLines((ls) =>
       ls.map((l) => {
         if (l.id !== id) return l;
-        const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null, farmatic);
+        const p = prefill(catalog, normCN(l.cn) ?? "", l.desc, l.lab || null, farmatic, names);
         // En una línea a mano aún sin precio, se rellenan PVL y descuento con lo último del Excel.
         const fromExcel = l.pvl === 0 && p.match ? { pvl: p.match.item.pvl ?? 0, dto1: p.match.item.dto1 ?? 0, iva: p.match.item.iva ?? l.iva, re: fixRe(p.match.item.re ?? null) ?? l.re } : {};
-        return { ...l, ...fromExcel, match: p.match, cn: p.cn, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab };
+        // Si el CN sigue siendo el que se buscó por el nombre, se mantiene el aviso.
+        const cnGuess = p.cnGuess ?? (l.cnGuess && p.cn === l.cn ? l.cnGuess : null);
+        return { ...l, ...fromExcel, match: p.match, cn: p.cn, cnGuess, preuAbans: l.preuAbans ?? p.preuAbans, lab: l.lab || p.lab };
       }),
     );
   const removeDoc = (id: string) => {
@@ -793,8 +828,11 @@ export default function Home() {
                           </td>
                           <td>
                             <input className={`w-full ${inputCls}`} value={l.desc} onChange={(e) => update(l.id, { desc: e.target.value })} onBlur={() => rematch(l.id)} placeholder="Descripción del producto" />
-                            {(l.match || issue) && (
+                            {(l.match || issue || l.cnGuess) && (
                               <div className="mt-1 text-xs text-slate-500">
+                                {l.cnGuess && (
+                                  <div className="font-medium text-violet-700 dark:text-violet-400">CN buscado por el nombre (no venía en la factura): {l.cnGuess} · compruébalo</div>
+                                )}
                                 {l.match && (
                                   <>
                                     fila {l.match.item.row}: {l.match.item.desc}
