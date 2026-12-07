@@ -251,8 +251,10 @@ export default function Home() {
       setBookError("Ese enlace no es de una hoja de Google. Cópialo de la barra de direcciones con la hoja abierta (empieza por https://docs.google.com/spreadsheets/d/…).");
       return;
     }
+    if (busy) return;
     setBookError(null);
     setDone(null);
+    setBusy("Esperando a Google…");
     try {
       const t = await getToken();
       setBusy("Abriendo la hoja de Google…");
@@ -261,6 +263,7 @@ export default function Home() {
       rememberFile(f);
       setRemembered(f);
       setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
+      setBookError(null);
       applyCatalog(sheet.catalog);
       setShowLink(false);
       setSheetLink("");
@@ -278,8 +281,11 @@ export default function Home() {
   }
 
   async function openDrive(choose: boolean) {
+    // Evita abrir dos ventanas de Google a la vez (doble clic): la segunda, al cerrarse, dejaba un error falso.
+    if (busy) return;
     setBookError(null);
     setDone(null);
+    setBusy("Esperando a Google…");
     try {
       const t = await getToken();
       setBusy("Abriendo la hoja de Google…");
@@ -304,6 +310,7 @@ export default function Home() {
       rememberFile(f);
       setRemembered(f);
       setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
+      setBookError(null);
       applyCatalog(sheet.catalog);
     } catch (e) {
       setBookError(e instanceof NoAccessError ? "Google no da permiso para abrir esa hoja con esta cuenta." : e instanceof Error ? e.message : String(e));
