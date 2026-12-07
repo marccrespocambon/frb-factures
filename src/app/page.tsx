@@ -419,7 +419,8 @@ export default function Home() {
         const sumNet = ls.reduce((s, l) => s + cost(l).base * l.qty, 0);
         const diff = inv?.base_imponible_total != null ? sumNet - inv.base_imponible_total : null;
         // El transfer de algunos proveedores (Cofares) se calcula sobre el PVL y no sobre el neto: se deja algo de margen.
-        const tol = 0.1 + (ls.some((l) => l.transfer) && inv?.base_imponible_total ? inv.base_imponible_total * 0.01 : 0);
+        // Cada línea redondea a céntimos: con muchas líneas la suma puede bailar unos céntimos.
+        const tol = 0.1 + 0.005 * ls.length + (ls.some((l) => l.transfer) && inv?.base_imponible_total ? inv.base_imponible_total * 0.01 : 0);
         return (
           <section key={doc.id} className="mt-6 flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 px-5 py-3 dark:border-slate-800">

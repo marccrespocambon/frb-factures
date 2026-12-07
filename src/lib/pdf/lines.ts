@@ -11,7 +11,22 @@ export function groupLines(pages: RawItem[][]): Line[] {
   pages.forEach((raw, i) => {
     const items: Item[] = raw
       .filter((r) => r.str.trim())
-      .map((r) => ({ s: r.str.trim(), x: r.transform[4], x2: r.transform[4] + r.width, y: r.transform[5] }));
+      .flatMap((r): Item[] => {
+        const s = r.str.trim();
+        const x = r.transform[4];
+        const y = r.transform[5];
+        // «42,07 21,0» en un solo trozo: se separa en dos números (posición repartida por caracteres).
+        if (/^[\d.,%€-]+(\s+[\d.,%€-]+)+$/.test(s) && s.split(/\s+/).every((t) => /\d/.test(t))) {
+          const w = r.width / r.str.length;
+          let pos = r.str.indexOf(s);
+          return s.split(/\s+/).map((t) => {
+            const at = r.str.indexOf(t, pos);
+            pos = at + t.length;
+            return { s: t, x: x + at * w, x2: x + (at + t.length) * w, y };
+          });
+        }
+        return [{ s, x, x2: x + r.width, y }];
+      });
     items.sort((a, b) => b.y - a.y || a.x - b.x);
     const lines: Line[] = [];
     for (const it of items) {
@@ -21,6 +36,15 @@ export function groupLines(pages: RawItem[][]): Line[] {
     }
     for (const l of lines) {
       l.items.sort((a, b) => a.x - b.x);
+      // Algunos PDFs parten las palabras en trozos pegados («Descripci» «ó» «n»): se vuelven a unir.
+      l.items = l.items.reduce<Item[]>((acc, it) => {
+        const prev = acc[acc.length - 1];
+        if (prev && it.x - prev.x2 < 0.8 && it.x - prev.x2 > -1 && Math.abs(prev.y - it.y) < 1.5) {
+          prev.s += it.s;
+          prev.x2 = it.x2;
+        } else acc.push({ ...it });
+        return acc;
+      }, []);
       l.text = l.items.map((i) => i.s).join(" ");
     }
     out.push(...lines);
@@ -31,7 +55,10 @@ export function groupLines(pages: RawItem[][]): Line[] {
 /** "1.234,56" -> 1234.56 · "43,61-" -> 43.61 · "21,00 %" -> 21 · "10" -> 10 */
 export function num(s: string | undefined | null): number | null {
   if (s == null) return null;
-  const t = s.replace(/[%€\s-]/g, "").replace(/\./g, "").replace(",", ".");
+  let t = s.replace(/[%€\s-]/g, "");
+  // «14.79» o «1.0» (punto decimal, sin coma): el punto es decimal. «1.234» o «2.026.154» son miles.
+  if (!t.includes(",") && /^\d+\.\d{1,2}$/.test(t)) return Number(t);
+  t = t.replace(/\./g, "").replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   return Number(t);
 }
@@ -46,8 +73,10 @@ export function date(s: string | undefined | null): string | null {
 }
 
 /** Primer valor que aparece en las líneas de debajo de una cabecera, en la misma columna. */
-export function valueBelow(lines: Line[], header: RegExp, opts: { maxLines?: number; all?: boolean } = {}): number[] {
-  const hIdx = lines.findIndex((l) => l.items.some((i) => header.test(i.s)));
+export function valueBelow(lines: Line[], header: RegExp, opts: { maxLines?: number; all?: boolean; last?: boolean } = {}): number[] {
+  const has = (l: Line) => l.items.some((i) => header.test(i.s));
+  // `last`: la última vez que aparece la cabecera (en facturas de varias páginas, los totales van al final).
+  const hIdx = opts.last ? lines.findLastIndex(has) : lines.findIndex(has);
   if (hIdx < 0) return [];
   const h = lines[hIdx].items.find((i) => header.test(i.s))!;
   const vals: number[] = [];

@@ -103,19 +103,27 @@ function logistaAlbaran(lines: Line[]): Invoice {
 }
 
 // ---------- Hidalfarma ----------
-// "9315 | 209910.4 | TRIPTOFANO ... | 6 | 11,210 | 10 | 20,00 | 5,00 | 51,120"
+// "9315 | 209910.4 | TRIPTOFANO ... | 6 | 11,210 | 10 | 20,00 | 5,00 | 51,120"  (el CN puede faltar)
 function hidalfarma(lines: Line[]): Invoice {
   const lineas: InvoiceLine[] = [];
   for (const l of lines) {
-    const [ref, cn, desc, ...rest] = l.items;
-    if (!ref || !cn || !desc || !/^\d+$/.test(ref.s) || !/^\d{6}[.-]?\d?$/.test(cn.s)) continue;
-    const nums = rest.map((i) => num(i.s));
+    const [ref, ...after1] = l.items;
+    if (!ref || ref.x > 60 || !/^\d+(\/\d+)?$/.test(ref.s)) continue;
+    let rest = after1;
+    let cn: string | null = null;
+    if (rest[0] && rest[0].x < 120 && /^\d{6}([.-]\d)?$/.test(rest[0].s)) {
+      cn = rest[0].s;
+      rest = rest.slice(1);
+    }
+    const [desc, ...numsIt] = rest;
+    if (!desc || /^\d/.test(desc.s) && isNum(desc.s)) continue;
+    const nums = numsIt.map((i) => num(i.s));
     if (nums.length < 4 || nums.some((n) => n == null)) continue;
     const [qty, precio, iva] = nums as number[];
     const dtos = (nums as number[]).slice(3, -1);
     lineas.push({
       ...blank(),
-      codigo_nacional: cn.s,
+      codigo_nacional: cn,
       referencia_proveedor: ref.s,
       descripcion: desc.s,
       cantidad: qty,
@@ -126,7 +134,7 @@ function hidalfarma(lines: Line[]): Invoice {
       importe_neto: nums[nums.length - 1],
     });
   }
-  const bases = valueBelow(lines, /^B\.IMPONIBLE$/, { all: true, maxLines: 5 });
+  const bases = valueBelow(lines, /^B\.IMPONIBLE$/, { all: true, maxLines: 5, last: true });
   return {
     tipo_documento: "factura",
     proveedor: "Hidalfarma",
@@ -135,33 +143,52 @@ function hidalfarma(lines: Line[]): Invoice {
     fecha: date(after(lines, /^FECHA:/)),
     lineas,
     base_imponible_total: bases.length ? Math.round(bases.reduce((a, b) => a + b, 0) * 100) / 100 : null,
-    total_factura: valueBelow(lines, /^TOTAL$/, { maxLines: 4 })[0] ?? null,
+    total_factura: valueBelow(lines, /^TOTAL$/, { maxLines: 4, last: true })[0] ?? null,
     notas: null,
   };
 }
 
 // ---------- Sisfarma ----------
 // "673997 | Expositor Nordic Diamond ... | 1 | 2.179,52 | 10,00 | [dto] | 2.179,52"
+// El ARTÍCULO es un código interno de Sisfarma (no el CN). La descripción puede seguir en la línea de debajo.
 function sisfarma(lines: Line[]): Invoice {
   const lineas: InvoiceLine[] = [];
+  let lastDescY: { page: number; y: number } | null = null;
+  let pending: { art: string; desc: string } | null = null; // fila cortada por el salto de página
   for (const l of lines) {
-    const [art, desc, ...rest] = l.items;
+    let [art, desc, ...rest] = l.items;
+    if (pending && art && art.x > 95 && art.x < 130 && !isNum(art.s) && desc && isNum(desc.s)) {
+      rest = [desc, ...rest];
+      desc = { ...art, s: `${pending.desc} ${art.s}` };
+      art = { ...art, s: pending.art, x: 32 };
+      pending = null;
+    }
+    if (art && l.items.length === 1 && lineas.length && lastDescY && l.page === lastDescY.page && lastDescY.y - l.y < 14 && art.x > 95 && art.x < 130) {
+      lineas[lineas.length - 1].descripcion += " " + art.s; // continuación de la descripción
+      lastDescY = { page: l.page, y: l.y };
+      continue;
+    }
     if (!art || !desc || !/^\d{5,7}$/.test(art.s) || art.x > 80) continue;
+    if (!rest.length) {
+      pending = { art: art.s, desc: desc.s };
+      continue;
+    }
     const nums = rest.map((i) => num(i.s));
     if (nums.length < 4 || nums.some((n) => n == null)) continue;
     const [qty, precio, iva] = nums as number[];
     lineas.push({
       ...blank(),
-      codigo_nacional: art.s,
       referencia_proveedor: art.s,
-      descripcion: desc.s,
+      descripcion: desc.s.replace(/^\d+\s+-\s+/, ""),
       cantidad: qty,
       precio_unitario: precio,
       iva_pct: iva,
       descuento_pct_1: nums.length >= 5 ? nums[3] : 0,
       importe_neto: nums[nums.length - 1],
     });
+    lastDescY = { page: l.page, y: l.y };
   }
+  const bases = valueBelow(lines, /^BASE\. IMP\.$/, { all: true, maxLines: 4, last: true });
   return {
     tipo_documento: "factura",
     proveedor: "Sisfarma",
@@ -169,8 +196,8 @@ function sisfarma(lines: Line[]): Invoice {
     numero: after(lines, /^Nº FACTURA$/),
     fecha: date(after(lines, /^FECHA FACTURA$/)),
     lineas,
-    base_imponible_total: valueBelow(lines, /^BASE\. IMP\.$/, { maxLines: 4 })[0] ?? null,
-    total_factura: valueBelow(lines, /^TOTAL FACTURA$/, { maxLines: 4 })[0] ?? null,
+    base_imponible_total: bases.length ? Math.round(bases.reduce((a, b) => a + b, 0) * 100) / 100 : null,
+    total_factura: valueBelow(lines, /^TOTAL FACTURA$/, { maxLines: 4, last: true })[0] ?? null,
     notas: null,
   };
 }
