@@ -305,16 +305,12 @@ export function parseInvoice(lines: Line[]): Invoice {
     throw new UnknownSupplierError("Este PDF no tiene texto (es un escaneo o una foto). Añade las líneas a mano.");
   }
   const p = PARSERS.find((x) => x.detect(text));
-  if (!p) {
-    const g = genericInvoice(lines, text);
-    if (g) return g;
-    throw new UnknownSupplierError("No se ha encontrado la tabla de productos en este PDF. Añade las líneas a mano o pide que se añada su formato.");
-  }
+  if (!p) return genericInvoice(lines, text);
   const inv = p.parse(lines, text);
   if (!inv.lineas.length) {
     // Formato raro de ese proveedor (abono, documento distinto…): se prueba el lector genérico.
     const g = genericInvoice(lines, text);
-    if (g?.lineas.length) return { ...g, proveedor: inv.proveedor, laboratorio: inv.laboratorio ?? g.laboratorio, numero: inv.numero ?? g.numero, fecha: inv.fecha ?? g.fecha };
+    if (g.lineas.length) return { ...g, proveedor: inv.proveedor, laboratorio: inv.laboratorio ?? g.laboratorio, numero: inv.numero ?? g.numero, fecha: inv.fecha ?? g.fecha };
   }
   if (!inv.lineas.length && !inv.notas) inv.notas = `Se ha reconocido ${p.name} pero no se ha encontrado ninguna línea de producto: revisa el documento.`;
   return inv;

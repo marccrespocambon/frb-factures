@@ -1,5 +1,5 @@
 import type { Invoice, InvoiceLine } from "../schema";
-import type { Line } from "./lines";
+import type { Item, Line } from "./lines";
 import { num } from "./lines";
 import { sumOrTotal, tableParser, type TableCfg } from "./table";
 
@@ -193,6 +193,33 @@ const suavinexEur = (lines: Line[], re: RegExp) => {
   const it = l?.items.find((it) => it.x > 480);
   return it ? num(it.s.replace(/\s*EUR$/, "")) : null;
 };
+
+/** Expanscience: la descripción va partida en la línea de encima (con «21,00% (IVA)») y la de debajo (con «5,20% (R.E.)»). Se juntan en la fila del código. */
+function expansciencePrep(lines: Line[]): Line[] {
+  const isRow = (l: Line) => /^(ES|ESM)?\d{6,}$/.test(l.items[0]?.s ?? "") && (l.items[0]?.x ?? 99) < 60 && /\bUND\b/.test(l.text);
+  const near = (a: Line | undefined, b: Line) => a && a.page === b.page && Math.abs(a.y - b.y) <= 6 && !isRow(a);
+  const used = new Set<Line>();
+  const out: Line[] = [];
+  lines.forEach((l, i) => {
+    if (!isRow(l)) return;
+    const up = near(lines[i - 1], l) ? lines[i - 1] : undefined;
+    const down = near(lines[i + 1], l) ? lines[i + 1] : undefined;
+    if (up) used.add(up);
+    if (down) used.add(down);
+    const inDesc = (it: Item) => it.x >= 100 && it.x < 235;
+    const desc = [up, l, down].flatMap((x) => x?.items.filter(inDesc) ?? []).map((it) => it.s).join(" ");
+    const iva = up?.items.find((it) => /\(IVA\)/.test(it.s)) ?? l.items.find((it) => /\(IVA\)/.test(it.s));
+    const re = down?.items.find((it) => /\(R\.E\.\)/.test(it.s)) ?? l.items.find((it) => /\(R\.E\.\)/.test(it.s));
+    const items: Item[] = [
+      ...l.items.filter((it) => !inDesc(it) && !/\((IVA|R\.E\.)\)/.test(it.s)),
+      { s: desc, x: 120, x2: 200, y: l.y },
+      ...(iva ? [{ s: iva.s.replace(/%.*/, ""), x: 410, x2: 440, y: l.y }] : []),
+      ...(re ? [{ s: re.s.replace(/%.*/, ""), x: 600, x2: 630, y: l.y }] : []),
+    ].sort((a, b) => a.x - b.x);
+    out[i] = { ...l, items, text: items.map((it) => it.s).join(" ") };
+  });
+  return lines.filter((l) => !used.has(l)).map((l) => out[lines.indexOf(l)] ?? l);
+}
 
 const CFGS: TableCfg[] = [
   {
@@ -829,6 +856,38 @@ const CFGS: TableCfg[] = [
           sec = [];
         }
       }
+    },
+  },
+  {
+    name: "Expanscience",
+    detect: has(/LABORATORIOS EXPANSCIENCE/i),
+    proveedor: "Laboratorios Expanscience",
+    laboratorio: "Mustela",
+    prep: expansciencePrep,
+    cols: [
+      ["ref", 0, 100],
+      ["desc", 100, 235],
+      ["qty", 235, 300],
+      ["price", 300, 350],
+      ["iva", 400, 450],
+      ["dto", 450, 510],
+      ["importe", 510, 580],
+      ["re", 580, 700],
+    ],
+    first: /^(ES|ESM)?\d{6,}$/,
+    numero: (lines) => lines.map((l) => l.text.match(/Nº Factura:\s*(\d+)/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/Emisión:\s*([\d-]{8,10})/)?.[1]).find(Boolean) ?? null,
+    base: onLine(/^Total antes de impuestos/, 500, 600),
+    total: onLine(/^TOTAL Factura:/, 500, 600),
+    // El recargo que de verdad cobran es el del pie («R.E. 5,00%»), aunque en las líneas ponga 5,20%.
+    post(inv, lines) {
+      const m = lines.map((l) => l.text.match(/^R\.E\.\s*([\d,]+)%/)?.[1]).find(Boolean);
+      const re = num(m ?? null);
+      if (re == null) return;
+      const lineRe = inv.lineas.find((l) => l.recargo_pct != null)?.recargo_pct;
+      for (const l of inv.lineas) l.recargo_pct = re;
+      if (lineRe != null && Math.abs(lineRe - re) > 0.01)
+        inv.notas = `En las líneas pone R.E. ${String(lineRe).replace(".", ",")} %, pero en el total cobran ${String(re).replace(".", ",")} %: se usa el del total.`;
     },
   },
   {

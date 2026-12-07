@@ -20,6 +20,7 @@ const norm = (s: string) =>
 export function classify(h: string): Col | null {
   const t = norm(h);
   if (!/[A-Z]{2}|C\.?\s?N|%/.test(t)) return null;
+  if (/PRECIO|PREU/.test(t) && /LOTE/.test(t) && !/N[º°]|UDS/.test(t)) return "price"; // «Precio Lote»
   if (/\bEAN\b|GTIN|LOTE|CADUC|F\.?\s?CAD|PVPR?\b|P\.V\.P|PUNTO VERDE|CUOTA|ENVIO|POS(ICION)?\.?$|^LINEA$|^ALBAR|^FECHA|^TIPO$|^MARCA|CUBETA|BULTO|^UDM$|UNIDAD DE VENTA|^UNIDAD$/.test(t)) return "other";
   if (/(C\.?\s?N\.?|C\.?\s?NAC\.?|COD\.?\s*NAC\.?|NACIONAL)(\s|$|\/)/.test(t) && !/DESCRIP/.test(t)) return "code";
   if (/DESCRIP|DENOMINA|DESIGNA|CONCEPT|PRODUCTO|^DETALLE$/.test(t)) return "desc";
@@ -96,6 +97,12 @@ const looksLikeOtherHeader = (l: Line) => many(l) === 0 && l.items.filter((i) =>
 const CODE_RE = /^\d{5,8}([.-]\d)?$/;
 const CN_IN_TEXT = /\bC\.?\s?N\.?\s*:?\s*(\d{6}[.-]?\d?)\b/i;
 
+/** «4,00 UND», «13,00 €», «21,00% (IVA)», «5,20% (R.E.)» → solo el número. */
+function clean(s: string) {
+  const m = s.match(/^(-?[\d.,]*\d-?)\s*(%\s*)?(UND|UDS?|UNID\.?|UNIDADES|U|EUR|€|\((IVA|R\.?\s?E\.?)\))\.?$/i);
+  return m ? m[1] + (m[2] ? "%" : "") : s;
+}
+
 type Row = { code: string | null; ref: string | null; refInDesc: boolean; desc: string[]; v: Partial<Record<Col, string[]>>; ivaLetter: string | null };
 
 function readRow(l: Line, h: Header): Row {
@@ -121,7 +128,12 @@ function readRow(l: Line, h: Header): Row {
   const cnInDescHeader = /NACIONAL|C\.?\s?N/i.test(h.descText);
   for (const it of l.items) {
     const col = near(it);
-    const s = it.s;
+    const s = clean(it.s);
+    // «21,00% (IVA)» / «5,20% (R.E.)»: el propio texto dice qué es.
+    if (s !== it.s && /\((IVA|R\.?\s?E\.?)\)/i.test(it.s)) {
+      (row.v[/IVA/i.test(it.s) ? "iva" : "re"] ??= []).push(s);
+      continue;
+    }
     const inDescZone = col.kind === "desc" || (!descCol && it.x < firstNumX - 5 && !["code", "ref"].includes(col.kind));
     if ((col.kind === "code" || col.kind === "ref") && (CODE_RE.test(s) || (col.kind === "ref" && /^[A-Z0-9][A-Z0-9./-]{2,}$/i.test(s) && /\d/.test(s)))) {
       if (col.kind === "code") row.code = s;
@@ -179,11 +191,17 @@ function supplierName(lines: Line[], text: string) {
 
 const IVAS = new Set([0, 4, 5, 10, 21]);
 
-export function genericInvoice(lines: Line[], text: string): Invoice | null {
+export function genericInvoice(lines: Line[], text: string): Invoice {
   let header: Header | null = null;
   for (let k = 0; k < lines.length && !header; k++) header = headerAt(lines, k);
-  if (!header) return null;
+  const lineas = header ? tableRows(lines, header) : [];
+  // Sin cabecera reconocible (o sin filas debajo): se buscan filas que cuadren solas (uds × precio = importe).
+  if (!lineas.length) lineas.push(...looseRows(lines));
+  return docInfo(lines, text, lineas);
+}
 
+/** Filas de la tabla de productos a partir de su cabecera. */
+function tableRows(lines: Line[], header: Header): InvoiceLine[] {
   // Letras de IVA (R, S…) a partir del resumen «IVA(10%) … base» si el documento las usa.
   const ivaByLetter: Record<string, number> = { S: 4, R: 10, G: 21, N: 21 };
   const sub = lines.find((l) => /SUBTOTAL IVA/i.test(l.text));
@@ -196,6 +214,8 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
   const lineas: InvoiceLine[] = [];
   let active = true;
   let lastRowAt: { page: number; y: number } | null = null;
+  /** Texto suelto que puede ser la descripción de la fila de debajo (descripción encima de los números). */
+  let orphan: { desc: string; iva: number | null; page: number; y: number } | null = null;
   for (let k = header.line + 1; k < lines.length; k++) {
     const l = lines[k];
     const h = headerAt(lines, k);
@@ -223,9 +243,12 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
 
     // Texto suelto justo debajo de una fila: es la continuación de la descripción.
     const prev = lineas.at(-1);
-    if (qty == null && prev && lastRowAt && l.page === lastRowAt.page && lastRowAt.y - l.y < 13 && !Object.keys(r.v).length && desc && !/LOTE|CAD\b|CADUC|N\.?\s?LOTE|ALBAR/i.test(desc)) {
+    const onlyTax = Object.keys(r.v).every((k) => k === "iva" || k === "re");
+    if (qty == null && prev && lastRowAt && l.page === lastRowAt.page && lastRowAt.y - l.y < 13 && onlyTax && desc && !/LOTE|CAD\b|CADUC|N\.?\s?LOTE|ALBAR/i.test(desc)) {
       prev.descripcion = `${prev.descripcion} ${desc}`.slice(0, 160);
       if (!prev.codigo_nacional && r.code) prev.codigo_nacional = r.code;
+      if (prev.recargo_pct == null && r.v.re) prev.recargo_pct = num(r.v.re[0]);
+      if (prev.iva_pct == null && r.v.iva) prev.iva_pct = num(r.v.iva[0]);
       lastRowAt = { page: l.page, y: l.y };
       continue;
     }
@@ -239,7 +262,19 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
       continue;
     }
     if (qty == null && free) qty = 0;
-    if (qty == null || qty < 0 || !Number.isInteger(qty) || qty > 100000 || desc.length < 3 || !/[A-Za-z]{2}/.test(desc)) continue;
+    if (qty == null && desc.length >= 3 && /[A-Za-z]{2}/.test(desc) && !r.v.price && !r.v.importe && !r.v.total && !r.v.bruto) {
+      orphan = { desc, iva: r.v.iva ? num(r.v.iva[0]) : null, page: l.page, y: l.y };
+      continue;
+    }
+    // Fila con números pero sin descripción: la descripción está en la línea de justo encima.
+    let rowDesc = desc;
+    let orphanIva: number | null = null;
+    if (desc.length < 3 && orphan && orphan.page === l.page && orphan.y - l.y > 0 && orphan.y - l.y <= 10) {
+      rowDesc = orphan.desc;
+      orphanIva = orphan.iva;
+      orphan = null;
+    }
+    if (qty == null || qty < 0 || !Number.isInteger(qty) || qty > 100000 || rowDesc.length < 3 || !/[A-Za-z]{2}/.test(rowDesc)) continue;
     if (price == null && importe == null && bruto == null) continue;
     if (/^(TOTAL|SUBTOTAL|SUMA|BASE|IVA|PORTES)\b/i.test(desc)) continue;
 
@@ -252,11 +287,11 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
     }
     if (qty <= 0) continue;
 
-    const ivaRaw = r.v.iva ? num(r.v.iva[0]) : r.ivaLetter ? (ivaByLetter[r.ivaLetter] ?? null) : null;
+    const ivaRaw = r.v.iva ? num(r.v.iva[0]) : r.ivaLetter ? (ivaByLetter[r.ivaLetter] ?? null) : orphanIva;
     const line: InvoiceLine = {
       codigo_nacional: r.code ?? (r.ref && !r.refInDesc && /^(\d{7}|\d{6}[.-]\d)$/.test(r.ref) && !header.cols.some((c) => c.kind === "code") ? r.ref : null),
       referencia_proveedor: r.ref,
-      descripcion: desc.slice(0, 160),
+      descripcion: rowDesc.slice(0, 160),
       cantidad: qty,
       precio_unitario: price,
       importe_bruto: bruto,
@@ -329,8 +364,73 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
     lineas.push(line);
     lastRowAt = { page: l.page, y: l.y };
   }
-  if (!lineas.length) return null;
+  return lineas;
+}
 
+/** Último recurso, sin cabecera: una línea con texto y números donde uds × precio (− dto %) = importe. */
+function looseRows(lines: Line[]): InvoiceLine[] {
+  const out: InvoiceLine[] = [];
+  let orphan: { desc: string; page: number; y: number } | null = null;
+  for (const l of lines) {
+    const items = l.items.map((it) => ({ ...it, s: clean(it.s) }));
+    const nums = items.filter((it) => isNum(it.s) && !/^\d{6,}([.-]\d)?$/.test(it.s));
+    const words = items.filter((it) => !isNum(it.s) && /[A-Za-zÁÉÍÓÚÑ]{2}/.test(it.s));
+    let desc = words.map((it) => it.s).join(" ").trim();
+    if (/^(TOTAL|SUBTOTAL|SUMA|BASE|IVA|R\.?E\.?|PORTES|IMPORTE|DTO|DESCUENTO|VENCIMIENTO|FECHA|PEDIDO|ALBAR)/i.test(desc)) {
+      orphan = null;
+      continue;
+    }
+    if (nums.length < 3) {
+      if (!nums.length && desc.length >= 3) orphan = { desc, page: l.page, y: l.y };
+      continue;
+    }
+    const v = nums.map((it) => num(it.s)!);
+    const pct = nums.map((it) => it.s.includes("%"));
+    let found: { q: number; p: number; d: number; t: number } | null = null;
+    // Importe = el último número (o el penúltimo, si detrás va el IVA).
+    for (const ti of [v.length - 1, v.length - 2]) {
+      if (ti < 2 || found) continue;
+      const t = v[ti];
+      for (let qi = 0; qi < ti && !found; qi++) {
+        const q = v[qi];
+        if (pct[qi] || !Number.isInteger(q) || q <= 0 || q > 10000) continue;
+        for (let pi = qi + 1; pi < ti && !found; pi++) {
+          const p = v[pi];
+          if (pct[pi] || p <= 0) continue;
+          const tol = Math.max(0.02, t * 0.005);
+          if (Math.abs(q * p - t) <= tol) found = { q, p, d: 0, t };
+          for (let di = pi + 1; di < ti && !found; di++) {
+            const d = v[di];
+            if (d > 0 && d <= 100 && Math.abs(q * p * (1 - d / 100) - t) <= tol) found = { q, p, d, t };
+          }
+        }
+      }
+    }
+    if (!found) continue;
+    if (desc.length < 3 && orphan && orphan.page === l.page && orphan.y - l.y > 0 && orphan.y - l.y <= 12) desc = orphan.desc;
+    orphan = null;
+    if (desc.length < 3) continue;
+    const code = items.map((it) => it.s).find((s) => CODE_RE.test(s)) ?? null;
+    out.push({
+      codigo_nacional: null,
+      referencia_proveedor: code,
+      descripcion: desc.slice(0, 160),
+      cantidad: found.q,
+      precio_unitario: found.p,
+      importe_bruto: null,
+      descuento_pct_1: found.d || null,
+      descuento_pct_2: null,
+      descuento_importe: null,
+      importe_neto: found.t,
+      iva_pct: null,
+      recargo_pct: null,
+    });
+  }
+  return out;
+}
+
+/** Número, fecha, proveedor y totales del documento. */
+function docInfo(lines: Line[], text: string, lineas: InvoiceLine[]): Invoice {
   // Cabecera del documento
   const numero =
     [
@@ -352,7 +452,7 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
   const BASE = /^(B\.?\s?IMPONIBLE|BASE\.?\s*IMP(ONIBLE|OSABLE|OS)?\.?:?|BASE IMPOSABLE|TOTAL BASE|BASE|B\.I\.?|BASES?\s+IMPONIBLES?:?|TOTAL SIN IVA|SUMA IMPORTES:?)$/i;
   const base =
     sumOrTotal(valueBelow(lines, BASE, { all: true, maxLines: 6, last: true })) ??
-    num(after(lines, /^(TOT\.?\s*NETO|BASE IMPONIBLE|BASE IMPOSABLE|TOTAL BASE IMPONIBLE|SUMA IMPORTES|IMPORTE NETO|TOTAL NETO|BASE)\s*(\(?EUR\)?)?:?/i));
+    num(after(lines, /^(TOT\.?\s*NETO|BASE IMPONIBLE|BASE IMPOSABLE|TOTAL BASE IMPONIBLE|SUMA IMPORTES|IMPORTE NETO|TOTAL NETO|TOTAL ANTES DE IMPUESTOS|BASE)\s*(\(?EUR\)?)?:?/i));
   const total =
     num(after(lines, /^(TOTAL A PAGAR|IMPORTE TOTAL|TOTAL FACTURA|IMPORTE A PAGAR)\s*(\(?EUR\)?|€)?:?$/i)) ??
     sumOrTotal(valueBelow(lines, /^TOTAL(\s*FACTURA)?$/i, { all: true, maxLines: 6, last: true }));
@@ -366,6 +466,8 @@ export function genericInvoice(lines: Line[], text: string): Invoice | null {
     lineas,
     base_imponible_total: base,
     total_factura: total,
-    notas: "Proveedor nuevo: leído de forma automática. Revisa las líneas, sobre todo descuentos y regalos. Si no cuadra a menudo, pide que se añada su formato.",
+    notas: lineas.length
+      ? "Proveedor nuevo: leído de forma automática. Revisa las líneas, sobre todo descuentos y regalos. Si no cuadra a menudo, pide que se añada su formato."
+      : "Proveedor nuevo: no se han podido sacar las líneas de producto de este PDF. Añádelas con «+ Añadir línea» y pide que se añada su formato.",
   };
 }
