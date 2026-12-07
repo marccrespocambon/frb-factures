@@ -9,18 +9,18 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
-  /* Colores de Farmacia Riera Blanca (logo): magenta y gris. */
-  --color-brand-50: #fdeef6;
-  --color-brand-100: #fbd5ea;
-  --color-brand-200: #f7aad4;
-  --color-brand-300: #f07bbb;
-  --color-brand-400: #ea3f9c;
-  --color-brand-500: #e5007e;
-  --color-brand-600: #cc0070;
-  --color-brand-700: #a8005d;
-  --color-brand-800: #86004a;
-  --color-brand-900: #66003a;
-  --color-brand-950: #3d0023;
+  /* Colores de Farmacia Ortopedia Riera Blanca (logo): verde y gris. */
+  --color-brand-50: #f0f7f1;
+  --color-brand-100: #dcecdf;
+  --color-brand-200: #b9d9bf;
+  --color-brand-300: #8dbf97;
+  --color-brand-400: #64a370;
+  --color-brand-500: #478a51;
+  --color-brand-600: #3a7243;
+  --color-brand-700: #305c37;
+  --color-brand-800: #284a2e;
+  --color-brand-900: #213d27;
+  --color-brand-950: #102114;
   --color-ink: #555555;
 }
 
@@ -38,7 +38,7 @@ html {
 
 body {
   background:
-    radial-gradient(1200px 420px at 15% -120px, rgba(229, 0, 126, 0.09), transparent 70%),
+    radial-gradient(1200px 420px at 15% -120px, rgba(71, 138, 81, 0.10), transparent 70%),
     radial-gradient(900px 380px at 100% -160px, rgba(85, 85, 85, 0.08), transparent 70%),
     var(--background);
   min-height: 100vh;

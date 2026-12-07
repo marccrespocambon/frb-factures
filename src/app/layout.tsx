@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: "Facturas RB", statusBarStyle: "default" },
 };
 
-export const viewport: Viewport = { themeColor: "#e5007e" };
+export const viewport: Viewport = { themeColor: "#478a51" };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

@@ -102,7 +102,7 @@ function toNum(v: string): number | null {
 }
 
 const cardCls =
-  "rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_24px_-12px_rgba(229,0,126,0.14)] dark:border-slate-800 dark:bg-slate-900";
+  "rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_24px_-12px_rgba(71,138,81,0.14)] dark:border-slate-800 dark:bg-slate-900";
 
 const inputCls =
   "rounded-md border border-slate-300 bg-white px-1.5 py-1 focus:border-brand-600 focus:outline-none dark:border-slate-600 dark:bg-slate-900";
@@ -472,9 +472,9 @@ export default function Home() {
         <div className="h-1.5 bg-gradient-to-r from-brand-500 via-brand-400 to-ink" />
         <div className="flex items-start gap-5 px-6 py-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-rb.png" alt="Farmacia Riera Blanca" className="h-16 w-auto shrink-0" />
+          <img src="/logo-rb.png" alt="Farmacia Ortopedia Riera Blanca" className="mt-1 h-14 w-auto shrink-0" />
+          <div className="self-stretch border-l border-slate-200 dark:border-slate-700" />
           <div>
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-600 dark:text-brand-400">Farmacia Riera Blanca</div>
             <h1 className="text-2xl font-semibold tracking-tight text-ink dark:text-slate-100">Facturas → Preus i marges</h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               Abre la hoja de precios y sube los PDFs. Los PDFs se leen en tu ordenador: solo se escribe en tu hoja de Google. Revisa lo marcado en color, pon el precio y guarda las filas nuevas en la hoja.
@@ -865,7 +865,7 @@ export default function Home() {
             <button
               disabled={!book || included.length === 0 || !!busy}
               onClick={save}
-              className="ml-auto rounded-xl bg-brand-600 px-5 py-2.5 font-bold text-white shadow-[0_4px_14px_-6px_rgba(229,0,126,0.6)] hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+              className="ml-auto rounded-xl bg-brand-600 px-5 py-2.5 font-bold text-white shadow-[0_4px_14px_-6px_rgba(71,138,81,0.6)] hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
             >
               {!book
                 ? "Abre primero el Excel de precios"
