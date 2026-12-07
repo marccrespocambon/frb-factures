@@ -188,6 +188,8 @@ export default function Home() {
   const [lines, setLines] = useState<Line[]>([]);
   const [bookError, setBookError] = useState<string | null>(null);
   const [done, setDone] = useState<Saved | null>(null);
+  /** Zona que se desplaza (la página queda fija). */
+  const workRef = useRef<HTMLDivElement>(null);
   /** Facturas plegadas. */
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const toggleDoc = (id: string) =>
@@ -201,9 +203,9 @@ export default function Home() {
   const jumpTo = (kind: Issue) => {
     const todo = lines.filter((l) => issueOf(l) === kind);
     if (!todo.length) return;
-    const y = window.scrollY + 120;
-    const pos = (l: Line) => document.getElementById(`l-${l.id}`)?.getBoundingClientRect().top ?? Infinity;
-    const next = todo.find((l) => !closed.has(l.docId) && pos(l) + window.scrollY > y) ?? todo[0];
+    const top = (workRef.current?.getBoundingClientRect().top ?? 0) + 80;
+    const pos = (l: Line) => document.getElementById(`l-${l.id}`)?.getBoundingClientRect().top ?? -Infinity;
+    const next = todo.find((l) => !closed.has(l.docId) && pos(l) > top) ?? todo[0];
     if (closed.has(next.docId)) setClosed((c) => new Set([...c].filter((d) => d !== next.docId)));
     setTimeout(() => {
       const el = document.getElementById(`l-${next.id}`);
@@ -410,8 +412,8 @@ export default function Home() {
   }
 
   return (
-    <main className="mx-auto max-w-[1500px] px-4 pb-32 pt-8">
-      <header className={`mb-6 overflow-hidden ${cardCls}`}>
+    <main className="mx-auto flex h-dvh max-w-[1500px] flex-col px-4 pt-6">
+      <header className={`mb-4 shrink-0 overflow-hidden ${cardCls}`}>
         <div className="h-1.5 bg-gradient-to-r from-brand-500 via-brand-400 to-ink" />
         <div className="flex items-start gap-5 px-6 py-5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -429,7 +431,7 @@ export default function Home() {
         </div>
       </header>
 
-      <section className={`grid items-stretch gap-4 ${book ? "md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]" : "md:grid-cols-2"}`}>
+      <section className={`grid shrink-0 items-stretch gap-4 ${book ? "md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]" : "md:grid-cols-2"}`}>
         <div className={cardCls + " p-5"}>
           <h2 className="mb-3 flex items-center gap-2 font-medium text-ink dark:text-slate-100">
             <span className={`grid h-6 w-6 place-items-center rounded-full text-xs font-semibold text-white ${book ? "bg-emerald-600" : "bg-brand-500"}`}>{book ? "✓" : "1"}</span>
@@ -502,6 +504,8 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Solo se desplaza esta zona: la cabecera y los pasos quedan fijos. */}
+      <div ref={workRef} id="work" className={`-mx-4 mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 ${lines.length ? "pb-24" : "pb-6"}`}>
       {done && <SavedPreview saved={done} onClose={() => setDone(null)} />}
 
       {docs.map((doc) => {
@@ -620,7 +624,7 @@ export default function Home() {
                         <tr
                           key={l.id}
                           id={`l-${l.id}`}
-                          className={`scroll-mt-24 border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${issue ? ISSUE_ROW[issue] : ""} ${l.include ? "" : "opacity-40"}`}
+                          className={`border-t border-slate-100 align-top dark:border-slate-800 [&>td]:px-2 [&>td]:py-2 ${issue ? ISSUE_ROW[issue] : ""} ${l.include ? "" : "opacity-40"}`}
                         >
                           <td className="pt-3 !pl-3">
                             <input type="checkbox" checked={l.include} onChange={(e) => update(l.id, { include: e.target.checked })} title="Incluir en el Excel" />
@@ -742,6 +746,7 @@ export default function Home() {
           </section>
         );
       })}
+      </div>
 
       {lines.length > 0 && (
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 shadow-[0_-8px_24px_-16px_rgba(0,0,0,0.25)] backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">

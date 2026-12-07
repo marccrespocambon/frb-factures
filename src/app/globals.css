@@ -31,12 +31,21 @@
   }
 }
 
+html {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   background:
     radial-gradient(1200px 420px at 15% -120px, rgba(229, 0, 126, 0.09), transparent 70%),
     radial-gradient(900px 380px at 100% -160px, rgba(85, 85, 85, 0.08), transparent 70%),
     var(--background);
   min-height: 100vh;
+  /* Pantalla fija: solo se desplaza la zona de las facturas. */
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
@@ -44,10 +53,12 @@ body {
 /* Al imprimir tras guardar, solo sale la vista previa de las filas añadidas. */
 @media print {
   @page { size: A4 landscape; margin: 8mm; }
-  body { background: #fff !important; }
-  body:has(#saved-preview) main > *:not(#saved-preview),
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body:has(#saved-preview) main > *:not(#work),
+  body:has(#saved-preview) #work > *:not(#saved-preview),
   body:has(#saved-preview) nextjs-portal { display: none !important; }
-  body:has(#saved-preview) main { padding: 0 !important; max-width: none !important; }
+  body:has(#saved-preview) main { display: block !important; height: auto !important; padding: 0 !important; max-width: none !important; }
+  #work { overflow: visible !important; height: auto !important; margin: 0 !important; padding: 0 !important; }
   #saved-preview { margin: 0 !important; overflow: visible !important; box-shadow: none !important; border-color: #ccc !important; }
   #saved-preview .overflow-x-auto { overflow: visible !important; }
   #saved-preview table { font-size: 9px; }
