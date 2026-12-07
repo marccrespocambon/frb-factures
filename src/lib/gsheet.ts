@@ -6,6 +6,7 @@ import type { CatalogRow } from "./match";
 import { normCN } from "./match";
 import type { NewRow } from "./excel";
 import { SHEET } from "./excel";
+import type { Farmatic } from "./farmatic";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -130,6 +131,51 @@ export async function readSheet(accessToken: string, file: SheetFile): Promise<S
   const meta = await sheetMeta(accessToken, file.id);
   const vals = await values(accessToken, file.id, "A1:V");
   return { id: file.id, name: meta.name, sheetId: meta.sheetId, last: lastRowFromValues(vals), catalog: catalogFromValues(vals) };
+}
+
+/* ---------------- Pestaña «Farmatic» (precios de venta para el «preu abans») ---------------- */
+
+const FARM_TAB = "Farmatic";
+
+/** Precios de Farmatic guardados en la propia hoja (así no hay que subir el archivo en cada ordenador). */
+export async function readFarmaticTab(accessToken: string, id: string): Promise<Farmatic | null> {
+  const meta = await api(`${id}?fields=sheets.properties.title`, accessToken);
+  if (!meta.sheets?.some((x: any) => x.properties.title === FARM_TAB)) return null;
+  const q = new URLSearchParams({ valueRenderOption: "UNFORMATTED_VALUE" });
+  const r = await api(`${id}/values/${encodeURIComponent(`'${FARM_TAB}'!A1:D`)}?${q}`, accessToken);
+  const vals: unknown[][] = r.values ?? [];
+  const pvp: Record<string, number> = {};
+  for (const row of vals.slice(1)) {
+    const cn = normCN(cellStr(row[0]));
+    const price = cellNum(row[1]);
+    if (cn && price != null && price > 0) pvp[cn] = price;
+  }
+  if (!Object.keys(pvp).length) return null;
+  return { fecha: cellStr(vals[0]?.[3]), pvp };
+}
+
+/** Sustituye la pestaña «Farmatic» por los precios del último almacén subido. */
+export async function writeFarmaticTab(accessToken: string, id: string, farm: Farmatic) {
+  const rows = Object.entries(farm.pvp).sort((a, b) => a[0].localeCompare(b[0]));
+  const grid = { rowCount: rows.length + 10, columnCount: 4, frozenRowCount: 1 };
+  const meta = await api(`${id}?fields=sheets.properties(sheetId,title)`, accessToken);
+  const tab = meta.sheets?.find((x: any) => x.properties.title === FARM_TAB);
+  await api(`${id}:batchUpdate`, accessToken, {
+    method: "POST",
+    body: JSON.stringify({
+      requests: [
+        tab
+          ? { updateSheetProperties: { properties: { sheetId: tab.properties.sheetId, gridProperties: grid }, fields: "gridProperties(rowCount,columnCount,frozenRowCount)" } }
+          : { addSheet: { properties: { title: FARM_TAB, gridProperties: grid } } },
+      ],
+    }),
+  });
+  const range = encodeURIComponent(`'${FARM_TAB}'!A1:D`);
+  await api(`${id}/values/${range}:clear`, accessToken, { method: "POST", body: "{}" });
+  await api(`${id}/values/${range}?valueInputOption=RAW`, accessToken, {
+    method: "PUT",
+    body: JSON.stringify({ values: [["Código nacional", "PVP Farmatic", "Almacén del", farm.fecha ?? ""], ...rows.map(([cn, p]) => [cn, p])] }),
+  });
 }
 
 /** Vuelve a mirar cuál es la última fila (por si alguien ha escrito mientras tanto) y añade las nuevas debajo. */

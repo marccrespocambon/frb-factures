@@ -83,6 +83,14 @@ function toNum(x: string | number | undefined) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** «07/12/26» → número comparable (aaaammdd); sin fecha = 0. */
+export function farmDay(fecha: string | null) {
+  const m = fecha?.match(/^(\d{2})\/(\d{2})\/(\d{2,4})$/);
+  if (!m) return 0;
+  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  return y * 10000 + Number(m[2]) * 100 + Number(m[1]);
+}
+
 export function loadFarmatic(): Farmatic | null {
   try {
     return JSON.parse(localStorage.getItem(KEY) ?? "null");

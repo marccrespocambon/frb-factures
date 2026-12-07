@@ -8,11 +8,11 @@ import { findMatch, normCN, type CatalogRow, type Match } from "@/lib/match";
 import { appendRows, loadWorkbook, readCatalog, toBlob, lastDataRow } from "@/lib/excel";
 import { readPdfLines } from "@/lib/pdf/read";
 import { findByName, loadNames, type NameIndex } from "@/lib/names";
-import { loadFarmatic, parseFarmatic, saveFarmatic, type Farmatic } from "@/lib/farmatic";
+import { farmDay, loadFarmatic, parseFarmatic, saveFarmatic, type Farmatic } from "@/lib/farmatic";
 import InstallButton from "@/components/InstallButton";
 import SavedPreview, { type Saved } from "@/components/SavedPreview";
 import { parseInvoice } from "@/lib/pdf/parsers";
-import { appendToSheet, driveEnabled, getToken, preloadGoogle, NoAccessError, pickSpreadsheet, readSheet, rememberedFile, rememberFile, type SheetFile } from "@/lib/gsheet";
+import { appendToSheet, driveEnabled, getToken, preloadGoogle, NoAccessError, pickSpreadsheet, readFarmaticTab, readSheet, rememberedFile, rememberFile, writeFarmaticTab, type SheetFile } from "@/lib/gsheet";
 
 type Book =
   | { kind: "xlsx"; wb: ExcelJS.Workbook; ws: ExcelJS.Worksheet; name: string; last: number }
@@ -142,7 +142,7 @@ function NumInput({ value, onChange, w = "w-20", placeholder, highlight }: { val
 }
 
 /** Almacén de Farmatic: de dónde sale el «preu abans». */
-function FarmaticRow({ farmatic, error, onFile }: { farmatic: Farmatic | null; error: string | null; onFile: (f: File) => void }) {
+function FarmaticRow({ farmatic, inSheet, error, onFile }: { farmatic: Farmatic | null; inSheet: boolean; error: string | null; onFile: (f: File) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   const n = farmatic ? Object.keys(farmatic.pvp).length : 0;
   return (
@@ -161,7 +161,8 @@ function FarmaticRow({ farmatic, error, onFile }: { farmatic: Farmatic | null; e
       {farmatic ? (
         <span className="text-slate-600 dark:text-slate-400">
           💊 <b className="font-medium text-ink dark:text-slate-200">Farmatic</b>: {n.toLocaleString("es-ES")} precios para el «preu abans»
-          {farmatic.fecha ? ` · almacén del ${farmatic.fecha}` : ""} ·{" "}
+          {farmatic.fecha ? ` · almacén del ${farmatic.fecha}` : ""}
+          {inSheet ? " · guardado en la hoja" : ""} ·{" "}
           <button className="text-brand-700 underline dark:text-brand-400" onClick={() => ref.current?.click()}>
             actualizar
           </button>
@@ -258,14 +259,43 @@ export default function Home() {
   const [farmError, setFarmError] = useState<string | null>(null);
   useEffect(() => setFarmatic(loadFarmatic()), []);
   /** Almacén de Farmatic: se guarda en el navegador y rellena el «preu abans» de las líneas que no lo tienen. */
+  /** Los precios de Farmatic también se guardan en la hoja de Google (pestaña «Farmatic»): se suben una vez y valen en cualquier ordenador. */
+  const [farmInSheet, setFarmInSheet] = useState(false);
   async function loadFarmaticFile(f: File) {
     setFarmError(null);
     try {
       const farm = parseFarmatic(await f.arrayBuffer());
       saveFarmatic(farm);
       setFarmatic(farm);
+      setFarmInSheet(false);
+      if (book?.kind === "gsheet") await pushFarmatic(book.id, farm);
     } catch (e) {
       setFarmError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function pushFarmatic(id: string, farm: Farmatic) {
+    try {
+      setBusy("Guardando los precios de Farmatic en la hoja…");
+      await writeFarmaticTab(await getToken(), id, farm);
+      setFarmInSheet(true);
+    } catch (e) {
+      setFarmError(`No se han podido guardar los precios de Farmatic en la hoja: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+  /** Al abrir la hoja: se usan los precios de su pestaña «Farmatic»; si el almacén de este ordenador es más nuevo, se guarda en la hoja. */
+  async function syncFarmatic(t: string, id: string) {
+    const remote = await readFarmaticTab(t, id).catch(() => null);
+    const local = farmRef.current;
+    if (local && (!remote || farmDay(local.fecha) > farmDay(remote.fecha))) {
+      await pushFarmatic(id, local);
+      return;
+    }
+    if (remote) {
+      saveFarmatic(remote);
+      setFarmatic(remote);
+      setFarmInSheet(true);
     }
   }
   const farmRef = useRef<Farmatic | null>(null);
@@ -360,6 +390,7 @@ export default function Home() {
       setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
       setBookError(null);
       applyCatalog(sheet.catalog);
+      await syncFarmatic(t, sheet.id);
       setShowLink(false);
       setSheetLink("");
     } catch (e) {
@@ -407,6 +438,7 @@ export default function Home() {
       setBook({ kind: "gsheet", id: sheet.id, name: sheet.name, last: sheet.last });
       setBookError(null);
       applyCatalog(sheet.catalog);
+      await syncFarmatic(t, sheet.id);
     } catch (e) {
       setBookError(e instanceof NoAccessError ? "Google no da permiso para abrir esa hoja con esta cuenta." : e instanceof Error ? e.message : String(e));
     } finally {
@@ -674,7 +706,7 @@ export default function Home() {
             </>
           )}
           {bookError && <p className="mt-2 text-sm text-red-600">{bookError}</p>}
-          <FarmaticRow farmatic={farmatic} error={farmError} onFile={loadFarmaticFile} />
+          <FarmaticRow farmatic={farmatic} inSheet={farmInSheet} error={farmError} onFile={loadFarmaticFile} />
         </div>
 
         <div className={cardCls + " p-5"}>
