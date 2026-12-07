@@ -1097,7 +1097,10 @@ const CFGS: TableCfg[] = [
     ],
     first: /^\d{6}$/,
     descCont: true,
-    numero: (lines) => lines.find((l) => /^FACTURA$/.test(l.text)) && (lines[lines.findIndex((l) => /^FACTURA$/.test(l.text)) + 1]?.items[0]?.s ?? null),
+    numero: (lines) => {
+      const i = lines.findIndex((l) => /^FACTURA$/.test(l.text));
+      return i < 0 ? null : (lines[i + 1]?.items[0]?.s ?? null);
+    },
     fecha: textOnLine(/^Fecha Factura/, 120, 200),
     base: (lines) => onLine(/Neto Factura/, 520)(lines),
     total: inText(/Importe a pagar\s+([\d.,]+)/),
@@ -1242,6 +1245,35 @@ const CFGS: TableCfg[] = [
       // Material de campaña a 0 €.
       inv.lineas = inv.lineas.filter((l) => (l.precio_unitario ?? 0) > 0);
       for (const l of inv.lineas) l.descripcion = l.descripcion.replace(/\s*CN:\s*\d{6}\.\d/, "");
+    },
+  },
+  {
+    name: "Prim",
+    detect: has(/PRIM, S\.A\./, /prim\.es/i),
+    proveedor: "Prim",
+    laboratorio: "Prim",
+    cols: [
+      ["code", 70, 110],
+      ["ref", 110, 180],
+      ["desc", 180, 362],
+      ["qty", 362, 373],
+      ["price", 395, 426],
+      ["dto", 426, 455],
+      ["importe", 535, 566],
+      ["iva", 566, 600],
+    ],
+    first: /^\d{6,8}$/,
+    fecha: (lines) => lines.map((l) => l.text.match(/Fecha: (\d\d\/\d\d\/\d{4})/)?.[1]).find(Boolean) ?? null,
+    base: (lines) => onLine(/TOTAL BASE IMPONIBLE/, 480)(lines),
+    total: (lines) => onLine(/TOTAL FACTURA/, 480)(lines),
+    post(inv, lines) {
+      inv.numero = lines.map((l) => l.text.match(/Nº (\d{9})/)?.[1]).find(Boolean) ?? null;
+      // «11,40%» = IVA + recargo (10 + 1,4).
+      const SPLIT: Record<string, [number, number]> = { "11.4": [10, 1.4], "26.2": [21, 5.2], "4.5": [4, 0.5] };
+      for (const l of inv.lineas) {
+        const k = String(l.iva_pct);
+        if (SPLIT[k]) [l.iva_pct, l.recargo_pct] = SPLIT[k];
+      }
     },
   },
 ];
