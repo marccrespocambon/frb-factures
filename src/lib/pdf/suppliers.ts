@@ -100,8 +100,8 @@ const globalDto = (from: RegExp, to: RegExp, x0: number) => (inv: Invoice, lines
   let eur = 0;
   for (const l of lines.slice(i + 1)) {
     if (to.test(l.text)) break;
-    const it = l.items.find((it) => it.x >= x0 && /^-\s?[\d.,]+$|^[\d.,]+-$/.test(it.s));
-    if (it) eur += Math.abs(num(it.s)!);
+    const it = l.items.find((it) => it.x >= x0 && /^-\s?[\d.,]+(\s*(EUR|€))?$|^[\d.,]+-(\s*(EUR|€))?$/.test(it.s));
+    if (it) eur += num(it.s.replace(/EUR|€/g, "")) ?? 0;
   }
   if (!eur || !sum) return;
   const pct = Math.round((eur / sum) * 10000) / 100;
@@ -1124,7 +1124,7 @@ const CFGS: TableCfg[] = [
     cols: [
       ["qty", 0, 100],
       ["price", 100, 200],
-      ["dto", 200, 280],
+      // «Dto Lineal» viene como «24,75 (21.00%)»: el % se saca del importe.
       ["importe", 370, 460],
       ["iva", 460, 520],
     ],
@@ -1275,6 +1275,168 @@ const CFGS: TableCfg[] = [
         if (SPLIT[k]) [l.iva_pct, l.recargo_pct] = SPLIT[k];
       }
     },
+  },
+  {
+    name: "Probelte Pharma",
+    detect: has(/probeltepharma\.es/i),
+    proveedor: "Probelte Pharma",
+    laboratorio: "Probelte Pharma",
+    cols: [
+      ["ref", 30, 80],
+      ["desc", 80, 285],
+      ["qty", 285, 330],
+      ["price", 330, 375],
+      ["dto", 375, 440],
+      ["importe", 440, 495],
+      ["iva", 495, 540],
+    ],
+    numero: nextText(/^Factura Fecha:/, 30, 120),
+    fecha: nextText(/^Factura Fecha:/, 120, 200),
+    base: inText(/Base imponible:\s*([\d.,]+)/),
+    total: inText(/Total Factura:\s*([\d.,]+)/),
+  },
+  {
+    // Cada producto en dos líneas: «pos · descripción · CN · IVA %» y debajo «6 C/U · 20.3367/1 C/U · ajustes · neto».
+    name: "Reckitt",
+    detect: has(/Reckitt Benckiser/i),
+    proveedor: "Reckitt",
+    laboratorio: "Reckitt",
+    cols: [],
+    numero: /^Número Documento/,
+    fecha: /^Fecha Factura/,
+    base: (lines) => onLine(/^Detalle de Pagos.*Subtotal/, 500)(lines),
+    total: (lines) => onLine(/^Total Cargo/, 500)(lines),
+    post(inv, lines) {
+      lines.forEach((l, k) => {
+        if (!/^\d{1,4}$/.test(l.items[0]?.s ?? "") || l.items[0].x > 30) return;
+        const cn = l.items.find((it) => it.x >= 300 && it.x < 345 && /^\d{6}(\.\d)?$/.test(it.s));
+        const below = lines[k + 1];
+        if (!cn || !below) return;
+        const qty = num(below.items.find((it) => /C\/U$/.test(it.s) && it.x < 240)?.s.match(/^([\d.,]+)/)?.[1]);
+        const pm = below.items.find((it) => it.x >= 240 && it.x < 310)?.s.match(/^([\d.]+)\/(\d+)/);
+        const price = pm ? Number(pm[1]) / Number(pm[2]) : null;
+        const net = num(below.items.find((it) => it.x >= 374 && it.x < 437)?.s);
+        const iva = num(l.items.find((it) => it.x >= 430 && /%$/.test(it.s))?.s);
+        if (!qty) return;
+        // «Bonificación 45,00%» (uno o varios) en las líneas siguientes.
+        const dtos: number[] = [];
+        for (const n of lines.slice(k + 2, k + 6)) {
+          if (/^\d{1,4}$/.test(n.items[0]?.s ?? "") && n.items[0].x <= 30) break;
+          const d = n.text.match(/^(?:Bonificaci[óo]n|Descuento)\b.*?([\d,]+)%/);
+          if (d) dtos.push(num(d[1])!);
+        }
+        inv.lineas.push({
+          codigo_nacional: cn.s, referencia_proveedor: l.items.find((it) => it.x >= 241 && it.x < 300)?.s ?? null,
+          descripcion: l.items.filter((it) => it.x >= 30 && it.x < 172).map((it) => it.s).join(" "),
+          cantidad: qty, precio_unitario: price ? Math.round(price * 10000) / 10000 : null, importe_bruto: null,
+          descuento_pct_1: dtos[0] ?? null, descuento_pct_2: dtos.length > 1 ? Math.round((1 - dtos.slice(1).reduce((a, d) => a * (1 - d / 100), 1)) * 10000) / 100 : null,
+          descuento_importe: null, importe_neto: net, iva_pct: iva, recargo_pct: null,
+        });
+      });
+    },
+  },
+  {
+    // Cada producto es un bloque: «pos · descripción», «/ material / lote · cantidad PZA · R1/E1», «EAN:…»,
+    // «Precio bruto», «Descuento 15,00- %», «Precio neto».
+    name: "Schwabe",
+    detect: has(/schwabe\.es|Schwabe Farma/i),
+    proveedor: "Schwabe",
+    laboratorio: "Schwabe",
+    cols: [],
+    numero: textOnLine(/^Nro\. de documento/, 370, 470),
+    fecha: textOnLine(/^Nro\. de documento/, 480, 560),
+    base: (lines) => onLine(/^Importe neto/, 480)(lines),
+    total: (lines) => onLine(/^Total factura$|^Total factura \d/, 480)(lines),
+    post(inv, lines) {
+      const codes = new Map<string, number>();
+      for (const l of lines) {
+        const m = l.text.match(/^(?:I\.V\.A\.|R\.E\.) \((\w\d)\) ([\d,]+)/);
+        if (m) codes.set(m[1], num(m[2])!);
+      }
+      let cur: InvoiceLine | null = null;
+      for (const l of lines) {
+        const f = l.items[0];
+        if (f && /^\d{1,3}$/.test(f.s) && f.x < 60 && l.items[1]?.x >= 95) {
+          cur = {
+            codigo_nacional: null, referencia_proveedor: null, descripcion: l.items.slice(1).map((it) => it.s).join(" "),
+            cantidad: 0, precio_unitario: null, importe_bruto: null, descuento_pct_1: null, descuento_pct_2: null,
+            descuento_importe: null, importe_neto: null, iva_pct: null, recargo_pct: null,
+          };
+          inv.lineas.push(cur);
+          continue;
+        }
+        if (!cur) continue;
+        const pza = l.items.findIndex((it) => it.s === "PZA" && it.x > 380);
+        if (pza > 0) {
+          cur.cantidad = num(l.items[pza - 1].s) ?? 0;
+          cur.referencia_proveedor = l.text.match(/\/\s*(\d{6,})\s*\//)?.[1] ?? null;
+          const t = l.items.find((it) => /^\w\d\/\w\d$/.test(it.s))?.s.split("/");
+          if (t) [cur.iva_pct, cur.recargo_pct] = [codes.get(t[0]) ?? null, codes.get(t[1]) ?? null];
+        }
+        const ean = l.text.match(/^EAN:847000(\d{6})\d$/);
+        if (ean) cur.codigo_nacional = ean[1];
+        if (/^Precio bruto/.test(l.text)) cur.precio_unitario = num(l.items.find((it) => it.x > 280 && it.x < 320)?.s);
+        if (/^Descuento/.test(l.text)) {
+          const d = num(l.items.find((it) => it.x > 280 && it.x < 320)?.s);
+          if (d != null) cur.descuento_pct_1 = cur.descuento_pct_1 == null ? d : cur.descuento_pct_1;
+        }
+        if (/^Precio neto/.test(l.text)) cur.importe_neto = num(l.items.find((it) => it.x > 480)?.s);
+        if (/^Importe neto/.test(l.text)) cur = null;
+      }
+      // Sin «Precio neto» (sin descuento): el importe es el bruto.
+      for (const l of inv.lineas) if (l.importe_neto == null && l.precio_unitario != null) l.importe_neto = Math.round(l.precio_unitario * l.cantidad * 100) / 100;
+      inv.lineas = inv.lineas.filter((l) => l.cantidad > 0);
+    },
+  },
+  {
+    name: "Unipharma",
+    detect: has(/Unipharma, S\.A\.|unipharma\.com/i),
+    proveedor: "Unipharma",
+    laboratorio: "Unipharma",
+    cols: [
+      ["code", 0, 95],
+      ["desc", 95, 355],
+      ["qty", 355, 415],
+      ["price", 415, 465],
+      ["dto", 465, 500],
+      ["importe", 500, 560],
+    ],
+    first: /^\d{6}\.\d$|^\d{6,8}$/,
+    numero: nextText(/^DOCUMENTO FECHA/, 30, 100),
+    fecha: nextText(/^DOCUMENTO FECHA/, 100, 170),
+    base: colSum(/^BASE IMPONIBLE/, 60, 110),
+    total: nextLine(/^SUBTOTAL/, 490, 560),
+    post(inv, lines) {
+      // IVA / recargo de la tabla del pie (si hay un solo tipo).
+      const h = lines.findIndex((l) => /^BASE IMPONIBLE/.test(l.text));
+      const r = lines[h + 1];
+      const iva = num(r?.items.find((it) => it.x > 110 && it.x < 150)?.s);
+      const re = num(r?.items.find((it) => it.x > 200 && it.x < 240)?.s);
+      const two = lines[h + 2]?.items.some((it) => it.x > 110 && it.x < 150 && num(it.s) != null);
+      if (iva != null && !two) for (const l of inv.lineas) [l.iva_pct, l.recargo_pct] = [iva, re];
+    },
+  },
+  {
+    name: "Viatris",
+    detect: has(/Viatris Pharmaceuticals/i),
+    proveedor: "Viatris",
+    laboratorio: "Viatris",
+    cols: [
+      ["ref", 50, 115],
+      ["code", 115, 170],
+      ["desc", 170, 430],
+      ["iva", 560, 610],
+      ["qty", 610, 670],
+      ["price", 670, 740],
+      ["importe", 740, 810],
+    ],
+    first: /^\d{1,4}$/,
+    numero: (lines) => lines.map((l) => l.text.match(/de Factura:\s*(\d+)/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/Fecha de la Factura:\s*(\S+)/)?.[1]).find(Boolean) ?? null,
+    base: inText(/^Neto Factura\s+([\d.,]+)/),
+    total: inText(/^Total Factura\s+([\d.,]+)/),
+    // «Dto por volumen de compra 77.36- EUR» al pie, sobre la suma parcial.
+    post: globalDto(/^Suma Parcial/, /^% IVA|Detalle Impuestos|^Neto Factura/, 700),
   },
 ];
 

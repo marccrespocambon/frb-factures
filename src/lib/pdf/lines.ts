@@ -66,7 +66,7 @@ export function num(s: string | undefined | null): number | null {
 export const isNum = (s: string) => num(s) != null;
 
 /** "12.11.2026" / "26/11/2026" / "31/10/26" -> "2026-11-26" */
-const MESES: Record<string, string> = { ENE: "01", FEB: "02", MAR: "03", ABR: "04", MAY: "05", JUN: "06", JUL: "07", AGO: "08", SEP: "09", SET: "09", OCT: "10", NOV: "11", DIC: "12" };
+const MESES: Record<string, string> = { ENE: "01", FEB: "02", MAR: "03", ABR: "04", MAY: "05", JUN: "06", JUL: "07", AGO: "08", SEP: "09", SET: "09", OCT: "10", NOV: "11", DIC: "12", JAN: "01", APR: "04", AUG: "08", DEC: "12" };
 export function date(s: string | undefined | null): string | null {
   if (!s) return null;
   const iso = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
@@ -75,8 +75,8 @@ export function date(s: string | undefined | null): string | null {
   if (m) return `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
   // «18.Ago.2026», «18 de agosto de 2026»
   const t = s.toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const w = t.match(/(\d{1,2})[.\s-]*(?:DE\s+)?([A-Z]{3})[A-Z]*\.?[.\s-]*(?:DE\s+)?(\d{4})/);
-  if (w && MESES[w[2]]) return `${w[3]}-${MESES[w[2]]}-${w[1].padStart(2, "0")}`;
+  const w = t.match(/(\d{1,2})[.\s-]*(?:DE\s+)?([A-Z]{3})[A-Z]*\.?[.\s-]*(?:DE\s+)?(\d{4}|\d{2}\b)/);
+  if (w && MESES[w[2]]) return `${w[3].length === 2 ? `20${w[3]}` : w[3]}-${MESES[w[2]]}-${w[1].padStart(2, "0")}`;
   return null;
 }
 

@@ -94,10 +94,11 @@ export function tableParser(cfg: TableCfg) {
           const col = cfg.cols.find(([, a, b]) => c >= a && c < b);
           if (col) (f[col[0]] ??= []).push(it.s);
         }
-        const n = (k: Field) => (f[k] ?? []).map((s) => num(s)).filter((x): x is number => x != null);
+        // «6.14 / UN», «3 EA (1/EA)»: vale el número del principio.
+        const lead = (s: string) => num(s) ?? num(s.match(/^(-?[\d.,]+-?)\s/)?.[1]);
+        const n = (k: Field) => (f[k] ?? []).map(lead).filter((x): x is number => x != null);
         let desc = (f.desc ?? []).join(" ").replace(/\s+/g, " ").trim();
-        // «3 EA (1/EA)»: la cantidad es el primer número.
-        const qtyV = (f.qty ?? []).map((s) => num(s) ?? num(s.match(/^(\d+(?:[.,]\d+)?)\s/)?.[1])).filter((x): x is number => x != null);
+        const qtyV = n("qty");
         let qty = qtyV.at(-1) ?? null;
         const free = n("free")[0] ?? 0;
         const price = n("price")[0] ?? null;
