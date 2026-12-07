@@ -120,7 +120,7 @@ const sumAll = (lines: Line[], re: RegExp, x0: number) => {
 
 /** Filas a precio 0 del mismo producto (en cualquier parte de la factura) = unidades regaladas. */
 function mergeFreeRows(inv: Invoice) {
-  const isFree = (l: InvoiceLine) => (!l.precio_unitario && !l.importe_neto) || (l.unidades_regalo ?? 0) >= l.cantidad;
+  const isFree = (l: InvoiceLine) => (!l.precio_unitario && !l.importe_neto) || l.descuento_pct_1 === 100 || (l.unidades_regalo ?? 0) >= l.cantidad;
   const free = inv.lineas.filter(isFree);
   for (const g of free) {
     const p = inv.lineas.find((l) => l !== g && !isFree(l) && (l.precio_unitario ?? 0) > 0 && ((g.codigo_nacional && l.codigo_nacional === g.codigo_nacional) || l.descripcion === g.descripcion));
@@ -172,6 +172,27 @@ const dotDecimals = (lines: Line[]): Line[] =>
     const items = l.items.map((it) => ({ ...it, s: it.s.replace(/^(-?\d+)\.(\d+)$/, "$1,$2") }));
     return { ...l, items, text: items.map((i) => i.s).join(" ") };
   });
+
+/** Drasanvi: «FACTURA Nº: 2026/2026050025» o «ABONO Nº  2026203769». */
+const drasanviNum = (lines: Line[]) => {
+  const l = lines.find((l) => /^(FACTURA|ABONO) Nº/.test(l.text));
+  return l?.text.match(/(\d{8,})\s*$/)?.[1] ?? null;
+};
+/** Drasanvi: la fecha va junto a «Fecha:» en la columna derecha («21 de septiembre de 2026»). */
+const drasanviFecha = (lines: Line[]) => {
+  for (const l of lines) {
+    const k = l.items.findIndex((it) => it.s === "Fecha:" && it.x > 250);
+    if (k >= 0) return l.items[k + 1]?.s ?? null;
+  }
+  return null;
+};
+
+/** Suavinex: importe del pie con «EUR» detrás («0,00 EUR»). */
+const suavinexEur = (lines: Line[], re: RegExp) => {
+  const l = lines.findLast((l) => re.test(l.text));
+  const it = l?.items.find((it) => it.x > 480);
+  return it ? num(it.s.replace(/\s*EUR$/, "")) : null;
+};
 
 const CFGS: TableCfg[] = [
   {
@@ -611,6 +632,67 @@ const CFGS: TableCfg[] = [
     total: nextLine(/Importe total$/, 520, 580),
   },
   {
+    name: "CS&M",
+    detect: has(/Control de Sistemas i Microinform/i),
+    proveedor: "CS&M (Control de Sistemas i Microinformàtica)",
+    cols: [
+      ["desc", 0, 270],
+      ["qty", 270, 310],
+      ["price", 310, 380],
+      ["dto", 380, 420],
+      ["importe", 500, 600],
+    ],
+    first: /^-\s/,
+    descCont: true,
+    iva: 21,
+    numero: textOnLine(/^Nº de Factura/, 480, 600),
+    fecha: textOnLine(/^Fecha\s+\d/, 480, 600),
+    base: onLine(/^Base Imponible/, 500, 600),
+    total: inText(/Total Factura\s+([\d.,]+)/),
+    // Servicios informáticos: sin recargo de equivalencia.
+    post(inv) {
+      for (const l of inv.lineas) {
+        l.descripcion = l.descripcion.replace(/^-\s*/, "");
+        l.recargo_pct = 0;
+      }
+      inv.notas = "Servicios informáticos (no son productos de venta).";
+    },
+  },
+  {
+    name: "Dentaid",
+    detect: has(/DENTAID, S\.L/i),
+    proveedor: "Dentaid",
+    cols: [
+      ["ref", 0, 45],
+      ["code", 45, 95],
+      ["desc", 95, 320],
+      ["qty", 320, 350],
+      ["dto", 350, 395],
+      ["price", 395, 460],
+      ["bruto", 460, 520],
+      ["importe", 520, 600],
+    ],
+    first: /^\d{4,8}$/,
+    numero: nextText(/^(FACTURA|ABONO)\s+FECHA/, 300, 380),
+    fecha: nextText(/^(FACTURA|ABONO)\s+FECHA/, 385, 460),
+    base: nextLine(/^TOTAL BRUTO/, 170, 230),
+    total: (lines) => {
+      const i = lines.findLastIndex((l) => /^TOTAL BRUTO/.test(l.text));
+      const it = lines[i + 1]?.items.find((it) => it.x > 480);
+      return num(it?.s.replace(/\s*EUR$/, "") ?? null);
+    },
+    // IVA y recargo, del pie («21,00 11,00 5,20 2,72»).
+    post(inv, lines, text) {
+      const iva = nextLine(/^TOTAL BRUTO/, 240, 290)(lines);
+      const re = nextLine(/^TOTAL BRUTO/, 375, 420)(lines);
+      for (const l of inv.lineas) {
+        if (iva != null) l.iva_pct = iva;
+        if (re != null) l.recargo_pct = re;
+      }
+      if (/^ABONO\s+FECHA/m.test(text)) inv.notas = "Abono de Dentaid: son productos devueltos, no compras.";
+    },
+  },
+  {
     name: "Dermofarm",
     detect: has(/DERMOFARM, S\.A/i),
     proveedor: "Dermofarm",
@@ -651,6 +733,46 @@ const CFGS: TableCfg[] = [
     fecha: textOnLine(/^FACTURA NÚM/, 210, 280),
     base: (lines) => onLine(/^Suma Línies/, 500)(lines),
     total: nextLine(/TOTAL FACTURA$/, 500, 580),
+  },
+  {
+    name: "Drasanvi",
+    detect: (t) => /drasanvi\.com/i.test(t) && /^FACTURA Nº/m.test(t),
+    proveedor: "Drasanvi",
+    cols: [
+      ["ref", 0, 70],
+      ["desc", 70, 340],
+      ["qty", 340, 400],
+      ["price", 400, 427],
+      ["dto", 427, 491],
+      ["iva", 491, 528],
+      ["importe", 528, 600],
+    ],
+    first: /^\d{8,11}$/,
+    numero: drasanviNum,
+    fecha: drasanviFecha,
+    base: onLine(/^Base Imponible:/, 520, 600),
+    total: onLine(/^Importe Total:/, 520, 600),
+    post: (inv) => mergeFreeRows(inv),
+  },
+  {
+    name: "Drasanvi abono",
+    detect: (t) => /drasanvi\.com/i.test(t) && /^ABONO Nº/m.test(t),
+    proveedor: "Drasanvi",
+    cols: [
+      ["ref", 0, 90],
+      ["desc", 90, 290],
+      ["qty", 290, 345],
+      ["price", 345, 400],
+      ["dto", 400, 500],
+      ["iva", 500, 540],
+      ["importe", 540, 600],
+    ],
+    first: /^\d{8,11}$/,
+    numero: drasanviNum,
+    fecha: drasanviFecha,
+    base: onLine(/^Base Imponible:/, 520, 600),
+    total: onLine(/^Importe Total:/, 520, 600),
+    post: (inv) => mergeFreeRows(inv),
   },
   {
     name: "Elim Home",
@@ -1040,6 +1162,46 @@ const CFGS: TableCfg[] = [
     },
   },
   {
+    name: "Naturderma",
+    detect: has(/AMIRIA TRADE/i),
+    proveedor: "Naturderma (Amiria Trade)",
+    cols: [
+      ["ref", 0, 95],
+      ["desc", 95, 390],
+      ["qty", 390, 445],
+      ["price", 445, 510],
+      ["importe", 510, 600],
+    ],
+    first: /^[A-Z0-9]{3,}$/,
+    // «Nº Factura» viene en dos trozos: serie «7» y número «260371».
+    numero: (lines) => {
+      const i = lines.findIndex((l) => /Nº Factura/.test(l.text));
+      const l = lines.slice(i + 1, i + 4).find((l) => l.items.some((it) => it.x > 160 && it.x < 260 && /^\d+$/.test(it.s)));
+      const parts = l?.items.filter((it) => it.x > 160 && it.x < 260).map((it) => it.s) ?? [];
+      return parts.length ? parts.join("-") : null;
+    },
+    fecha: (lines) => {
+      const i = lines.findIndex((l) => /Nº Factura/.test(l.text));
+      for (const l of lines.slice(i + 1, i + 4)) {
+        const it = l.items.find((it) => it.x > 430 && /^\d{2}\/\d{2}\/\d{4}$/.test(it.s));
+        if (it) return it.s;
+      }
+      return null;
+    },
+    base: nextLine(/^TIPO\s+IMPORTE/, 400, 460),
+    total: onLine(/TOTAL:/, 500, 600),
+    // IVA y recargo del pie: la primera fila con base es la que se aplica.
+    post(inv, lines) {
+      const iva = nextLine(/^TIPO\s+IMPORTE/, 0, 60)(lines);
+      const re = nextLine(/^TIPO\s+IMPORTE/, 520, 600)(lines);
+      const base = inv.base_imponible_total;
+      for (const l of inv.lineas) {
+        if (iva != null) l.iva_pct = iva;
+        if (re != null && base) l.recargo_pct = Math.round((re / base) * 1000) / 10;
+      }
+    },
+  },
+  {
     name: "Nestlé",
     detect: has(/NESTL[ÉE]\s+ESPA[ÑN]A/i),
     proveedor: "Nestlé",
@@ -1386,6 +1548,47 @@ const CFGS: TableCfg[] = [
       // Sin «Precio neto» (sin descuento): el importe es el bruto.
       for (const l of inv.lineas) if (l.importe_neto == null && l.precio_unitario != null) l.importe_neto = Math.round(l.precio_unitario * l.cantidad * 100) / 100;
       inv.lineas = inv.lineas.filter((l) => l.cantidad > 0);
+    },
+  },
+  {
+    name: "Stada",
+    detect: has(/Laboratorio STADA, SLU/i),
+    proveedor: "Laboratorio STADA",
+    cols: [
+      ["code", 0, 84],
+      ["desc", 84, 290],
+      ["qty", 290, 315],
+      ["iva", 315, 360],
+      ["price", 360, 400],
+      ["dto", 400, 440],
+      ["importe", 500, 600],
+    ],
+    first: /^\d{6}\.\d$/,
+    descCont: true,
+    numero: textOnLine(/^FACTURA\s+\d/, 400, 520),
+    fecha: textOnLine(/^Fecha factura/, 400, 520),
+    base: onLine(/^Total importe neto/, 480, 600),
+    total: onLine(/^TOTAL FACTURA EUR/, 480, 600),
+  },
+  {
+    name: "Suavinex",
+    detect: has(/Suavinex Group, S\.L/i),
+    proveedor: "Suavinex",
+    cols: [
+      ["ref", 0, 50],
+      ["desc", 50, 270],
+      ["qty", 270, 320],
+      ["price", 320, 375],
+      ["dto", 375, 420],
+      ["importe", 480, 600],
+    ],
+    first: /^\d{5,8}$/,
+    numero: (lines) => lines.map((l) => l.text.match(/Factura Nº:\s*(\d+)/)?.[1]).find(Boolean) ?? null,
+    fecha: (lines) => lines.map((l) => l.text.match(/Fecha Factura:\s*([\d.]+)/)?.[1]).find(Boolean) ?? null,
+    base: (lines) => suavinexEur(lines, /^Importe Neto:/),
+    total: (lines) => suavinexEur(lines, /^Total Factura:/),
+    post(inv) {
+      if (inv.base_imponible_total === 0) inv.notas = "Material promocional sin cargo (factura a 0 €).";
     },
   },
   {
